@@ -2,7 +2,7 @@
 
 **Bounded Agentic AI Incident Commander for the Kolapata Pay Service Mesh (`R1–R17` · Scenarios `A–R` · 10 Part II Variants)**
 
-> **Judge Quick Links:** [**`TEST.md` — Complete Verification, `curl` Walkthroughs & Phase 2 Load-Testing Guide**](TEST.md) · [**`CONTEXT.md` — Domain Glossary**](CONTEXT.md) · [**`docs/architecture.md`**](docs/architecture.md) · [**`docs/api-contract.md`**](docs/api-contract.md) · [**`docs/agent-guardrails-spec.md`**](docs/agent-guardrails-spec.md)
+> **Judge & Operator Quick Links:** [**`USER_GUIDE.md` — Dashboard Walkthrough & Operations Guide**](USER_GUIDE.md) · [**`TEST.md` — Verification & Phase 2 Load-Testing Guide**](TEST.md) · [**`CONTEXT.md` — Domain Glossary**](CONTEXT.md) · [**`docs/architecture.md`**](docs/architecture.md) · [**`docs/api-contract.md`**](docs/api-contract.md) · [**`docs/agent-guardrails-spec.md`**](docs/agent-guardrails-spec.md)
 
 ---
 
@@ -223,6 +223,7 @@ flowchart LR
 
 | Document | Purpose & Why It Exists | Connected Code / Enforcement |
 |---|---|---|
+| [**`USER_GUIDE.md`**](USER_GUIDE.md) | **Operator Manual:** Dashboard navigation, screen walkthroughs, incident workflow, and an optional demo flow. | [`web/src/components/`](web/src/components/) |
 | [**`TEST.md`**](TEST.md) | **Start here for Phase 1 & Phase 2 Judging:** Copy-paste unit, contract, `curl` scenario walkthroughs, HA chaos drills, and Phase 2 high-concurrency load-testing commands (`load_test.py`, `hey`, `wrk`, `k6`, `ab`). | [`tests/`](tests/), [`scripts/load_test.py`](scripts/load_test.py) |
 | [**`CONTEXT.md`**](CONTEXT.md) | Canonical Domain-Driven Design glossary (`Observation`, `SLI`, `ControlPlaneObject`, `Attribution`, `BlastRadius`, `SafetyGate`). Prevents synonym drift across backend, DB, and UI. | [`src/domain_core/models.py`](src/domain_core/models.py), [`web/src/lib/types.ts`](web/src/lib/types.ts) |
 | [**`docs/prd.md`**](docs/prd.md) | Product Requirements Document covering the 6 RBAC personas, functional requirements `R1–R17`, `[MEASURED]` vs `[SIMULATED]` provenance rules, and all 11 mandatory resilient UI states. | [`src/api/auth.py`](src/api/auth.py), [`web/src/components/`](web/src/components/) |
