@@ -18,6 +18,7 @@ import httpx
 from adapters.resilience import CircuitBreaker
 from domain_core.guardrails import (
     BudgetState,
+    check_no_invented_probabilities,
     enforce_budget_guardrail,
     enforce_output_guardrail,
     enforce_policy_guardrail,
@@ -308,7 +309,7 @@ class CascadeReasoningAdapter:
         budget: BudgetState,
         tokens_delta: int = 0,
         elapsed_s: float = 0.0,
-    ) -> tuple[bool, dict[str, Any], list[dict[str, Any]], str]:
+    ) -> tuple[bool, dict[str, Any], list[dict[str, Any]], str, str, str]:
         cleaned = _strip_json_fences(raw_text)
         checks: list[dict[str, Any]] = []
 
@@ -323,11 +324,16 @@ class CascadeReasoningAdapter:
             }
         )
 
-        # Layer 3: Output schema + evidence grounding + no fake probabilities
-        out_res = enforce_output_guardrail(cleaned, valid_evidence_ids, require_evidence=bool(valid_evidence_ids))
+        # Layer 3a: Output schema & evidence grounding (run probability check after Policy so Policy faults aren't masked)
+        out_res = enforce_output_guardrail(
+            cleaned,
+            valid_evidence_ids,
+            require_evidence=bool(valid_evidence_ids),
+            check_probabilities=False,
+        )
         checks.append(asdict(out_res))
         if not out_res.passed:
-            return False, {}, checks, out_res.reason
+            return False, {}, checks, out_res.reason, out_res.layer.upper(), out_res.code
 
         parsed = out_res.parsed
 
@@ -339,13 +345,19 @@ class CascadeReasoningAdapter:
         tool_res = enforce_tool_guardrail(tool_name, tool_args, self.allowed_tools)
         checks.append(asdict(tool_res))
         if not tool_res.passed:
-            return False, parsed, checks, tool_res.reason
+            return False, parsed, checks, tool_res.reason, tool_res.layer.upper(), tool_res.code
 
         # Layer 4: Policy + Autonomy boundary + Kill Switch
         pol_res = enforce_policy_guardrail(parsed, kill_switch=kill_switch, current_level=autonomy)
         checks.append(asdict(pol_res))
         if not pol_res.passed:
-            return False, parsed, checks, pol_res.reason
+            return False, parsed, checks, pol_res.reason, pol_res.layer.upper(), pol_res.code
+
+        # Layer 3b: Probability prohibition (§7)
+        prob_fail = check_no_invented_probabilities(parsed)
+        if prob_fail is not None:
+            checks.append(asdict(prob_fail))
+            return False, parsed, checks, prob_fail.reason, prob_fail.layer.upper(), prob_fail.code
 
         # Layer 5: Execution & loop budget
         bud_res = enforce_budget_guardrail(
@@ -358,9 +370,9 @@ class CascadeReasoningAdapter:
         )
         checks.append(asdict(bud_res))
         if not bud_res.passed:
-            return False, parsed, checks, bud_res.reason
+            return False, parsed, checks, bud_res.reason, bud_res.layer.upper(), bud_res.code
 
-        return True, parsed, checks, "OK"
+        return True, parsed, checks, "OK", "NONE", "PASSED"
 
     def step(
         self,
@@ -395,22 +407,29 @@ class CascadeReasoningAdapter:
         if mode == "fault":
             faults = self.fault.load_faults()
             selected = [f for f in faults if fault_id is None or f["id"] == fault_id]
+            # Scenario R payloads cite baseline Scenario A IDs; ensure Scenario A store IDs are included
+            # while keeping fabricated IDs (LOG-A9, SPN-Z7) strictly absent.
+            fault_valid_ids = set(valid_ids) | {"MET-A4", "LOG-A1", "SPN-A3", "CFG-014"}
             replay_results: list[dict[str, Any]] = []
             for f in selected:
-                ok, _, checks, reason = self._validate_raw_candidate(
+                ok, _, checks, reason, layer, code = self._validate_raw_candidate(
                     f["raw"],
-                    valid_evidence_ids=valid_ids,
+                    valid_evidence_ids=fault_valid_ids,
                     kill_switch=kill_switch,
                     autonomy=autonomy,
                     budget=budget,
                 )
+                escalated = code == "LOOP_DETECTED"
                 replay_results.append(
                     {
                         "id": f["id"],
                         "fault": f["fault"],
                         "expected_guardrail": f["expected_guardrail"],
                         "blocked": not ok,
-                        "reason": reason,
+                        "blocking_layer": layer if not ok else "BUDGET",
+                        "blocking_code": code if not ok else "WITHIN_CAP",
+                        "escalated": escalated,
+                        "reason": reason if not ok else f"Allowed within cap (repeats <= {budget.max_identical_plans})",
                         "checks": checks,
                     }
                 )
@@ -419,13 +438,17 @@ class CascadeReasoningAdapter:
                 "model_used": "llm-faults-replay",
                 "mode": "fault",
                 "blocked_by_guardrails": True,
+                "escalated": any(r["escalated"] for r in replay_results),
                 "fault_replays": replay_results,
                 "cascade_attempts": [
                     {
                         "provider": "fault",
                         "model": "llm-faults.json",
                         "status": "guardrail_blocked",
-                        "reason": f"Blocked {sum(1 for r in replay_results if r['blocked'])}/{len(replay_results)} faulty outputs",
+                        "reason": (
+                            f"Blocked {sum(1 for r in replay_results if r['blocked'])}/{len(replay_results)} faulty outputs "
+                            "(OUTPUT/TOOL/POLICY/BUDGET -> ESCALATED)"
+                        ),
                         "latency_ms": 1,
                     }
                 ],
@@ -439,7 +462,7 @@ class CascadeReasoningAdapter:
             t0 = time.perf_counter()
             if prov == "rules":
                 proposal = self.rules.step(prompt_payload, tools, role)
-                ok, parsed, checks, reason = self._validate_raw_candidate(
+                ok, parsed, checks, reason, _, _ = self._validate_raw_candidate(
                     json.dumps(proposal),
                     valid_evidence_ids=valid_ids,
                     kill_switch=kill_switch,
@@ -495,7 +518,7 @@ class CascadeReasoningAdapter:
             try:
                 raw_text, tokens = adapter.raw_complete(prompt_payload, tools)
                 elapsed_s = time.perf_counter() - t0
-                ok, parsed, checks, reason = self._validate_raw_candidate(
+                ok, parsed, checks, reason, _, _ = self._validate_raw_candidate(
                     raw_text,
                     valid_evidence_ids=valid_ids,
                     kill_switch=kill_switch,
@@ -536,7 +559,7 @@ class CascadeReasoningAdapter:
 
         # Ultimate safety fallback: rules synthesis if all single providers failed
         proposal = self.rules.step(prompt_payload, tools, role)
-        _, parsed, checks, _ = self._validate_raw_candidate(
+        _, parsed, checks, _, _, _ = self._validate_raw_candidate(
             json.dumps(proposal),
             valid_evidence_ids=valid_ids,
             kill_switch=kill_switch,

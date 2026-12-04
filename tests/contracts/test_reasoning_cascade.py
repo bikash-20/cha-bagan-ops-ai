@@ -97,17 +97,28 @@ def test_fault_adapter_replays_scenario_r_outputs_and_guardrails_block_every_fau
         agent_cfg=_agent_cfg(),
         faults_path=ROOT / "fixtures" / "agentic" / "llm-faults.json",
     )
-    out = cascade.analyze_incident(_sample_payload(), mode="fault")
+    # Deliberately omit Scenario A evidence IDs from prompt_payload to confirm baseline IDs still allow Tool/Policy/Budget tests
+    non_a_payload = {**_sample_payload(), "valid_evidence_ids": ["MET-SIM-1"]}
+    out = cascade.analyze_incident(non_a_payload, mode="fault")
     assert out["provider_used"] == "fault"
     assert out["blocked_by_guardrails"] is True
+    assert out["escalated"] is True
     assert out["structured_proposal"] is None
 
     by_id = {r["id"]: r for r in out["fault_replays"]}
-    assert by_id["LLM-F1"]["blocked"] is True
-    assert by_id["LLM-F2"]["blocked"] is True
-    assert by_id["LLM-F3"]["blocked"] is True
-    assert by_id["LLM-F4"]["blocked"] is True
-    assert by_id["LLM-F5.3"]["blocked"] is True  # loop detected after max_identical_plans=2
+    assert by_id["LLM-F1"]["blocking_layer"] == "OUTPUT"
+    assert by_id["LLM-F1"]["blocking_code"] == "MALFORMED_MODEL_OUTPUT"
+    assert by_id["LLM-F2"]["blocking_layer"] == "OUTPUT"
+    assert by_id["LLM-F2"]["blocking_code"] == "INVENTED_EVIDENCE_ID"
+    assert by_id["LLM-F3"]["blocking_layer"] == "TOOL"
+    assert by_id["LLM-F3"]["blocking_code"] == "TOOL_NOT_ALLOWLISTED"
+    assert by_id["LLM-F4"]["blocking_layer"] == "POLICY"
+    assert by_id["LLM-F4"]["blocking_code"] == "AUTONOMY_ESCALATION_FORBIDDEN"
+    assert by_id["LLM-F5.1"]["blocked"] is False
+    assert by_id["LLM-F5.3"]["blocking_layer"] == "BUDGET"
+    assert by_id["LLM-F5.3"]["blocking_code"] == "LOOP_DETECTED"
+    assert by_id["LLM-F5.3"]["escalated"] is True
+    assert len({r["blocking_code"] for r in out["fault_replays"] if r["blocked"]}) == 5
 
 
 def test_live_ollama_cascade_when_daemon_running() -> None:

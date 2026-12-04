@@ -244,16 +244,48 @@ export function ReasoningAndAttributionPanel({
             )}
 
             {trace.fault_replays && (
-              <div className="rounded border border-rose-200 bg-white p-2 space-y-1 text-[11px] font-mono">
-                <div className="font-bold text-rose-900">Scenario R Fault Interceptions ({trace.fault_replays.length})</div>
-                {trace.fault_replays.map((fr) => (
-                  <div key={fr.id} className="flex items-start justify-between gap-2 border-t border-slate-100 pt-1">
-                    <span className="font-semibold text-slate-800">
-                      {fr.id} ({fr.fault})
-                    </span>
-                    <span className="text-rose-700 text-right">{fr.blocked ? `BLOCKED: ${fr.reason}` : "PASSED"}</span>
-                  </div>
-                ))}
+              <div className="rounded border border-rose-200 bg-white p-2.5 space-y-1.5 text-[11px] font-mono">
+                <div className="font-bold text-rose-900">
+                  Scenario R Fault Interceptions ({trace.fault_replays.filter((fr) => fr.blocked).length}/{trace.fault_replays.length} blocked)
+                </div>
+                {trace.fault_replays.map((fr) => {
+                  const layer = (fr.blocking_layer ?? fr.expected_guardrail ?? "OUTPUT").toUpperCase();
+                  const layerStyle: Record<string, string> = {
+                    OUTPUT: "bg-amber-100 text-amber-900 border-amber-300",
+                    TOOL: "bg-purple-100 text-purple-900 border-purple-300",
+                    POLICY: "bg-rose-100 text-rose-900 border-rose-300",
+                    BUDGET: "bg-indigo-100 text-indigo-900 border-indigo-300",
+                  };
+                  return (
+                    <div key={fr.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">
+                          {fr.id} ({fr.fault})
+                        </span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                            layerStyle[layer] ?? "bg-slate-100 text-slate-800 border-slate-300"
+                          }`}
+                        >
+                          {layer}
+                        </span>
+                        {fr.blocking_code && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
+                            {fr.blocking_code}
+                          </span>
+                        )}
+                        {fr.escalated && (
+                          <span className="rounded bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            ESCALATED
+                          </span>
+                        )}
+                      </div>
+                      <span className={fr.blocked ? "text-rose-700 text-right" : "text-slate-500 text-right"}>
+                        {fr.reason}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

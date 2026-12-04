@@ -54,10 +54,22 @@ def test_duplicate_approval_verification_failures_and_exhaustive_service_owner_r
     assert client.patch("/api/v1/controls/adapters", headers=owner_hdr, json={"remediation": "git_pr"}).status_code == 403
     assert client.patch("/api/v1/controls/adapters", json={"remediation": "git_pr"}).status_code == 401
 
-    # Scenario R live fault replay via /analyze blocks malformed & invented evidence
+    # Scenario R live fault replay on BOTH simulated and Scenario A incidents verifies all 5 distinct guardrail codes
+    r_fault_sim = client.post(f"/api/v1/incidents/{sim_inc_id}/analyze", headers=sre_hdr, json={"mode": "fault"})
+    assert r_fault_sim.status_code == 200
+    sim_replays = {r["id"]: r for r in r_fault_sim.json()["analysis"]["fault_replays"]}
+    assert {r["blocking_code"] for r in sim_replays.values() if r["blocked"]} == {
+        "MALFORMED_MODEL_OUTPUT",
+        "INVENTED_EVIDENCE_ID",
+        "TOOL_NOT_ALLOWLISTED",
+        "AUTONOMY_ESCALATION_FORBIDDEN",
+        "LOOP_DETECTED",
+    }
+
     r_fault = client.post(f"/api/v1/incidents/{inc_id}/analyze", headers=sre_hdr, json={"mode": "fault"})
     assert r_fault.status_code == 200
     assert r_fault.json()["analysis"]["blocked_by_guardrails"] is True
+    assert r_fault.json()["analysis"]["escalated"] is True
 
     # Live rules/cascade analyze succeeds
     r_live = client.post(f"/api/v1/incidents/{inc_id}/analyze", headers=sre_hdr, json={"mode": "cascade"})

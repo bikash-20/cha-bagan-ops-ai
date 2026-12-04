@@ -145,6 +145,9 @@ export interface ReasoningTrace {
     fault: string;
     expected_guardrail: string;
     blocked: boolean;
+    blocking_layer?: string;
+    blocking_code?: string;
+    escalated?: boolean;
     reason: string;
   }>;
   prior_corrections_applied?: string[];

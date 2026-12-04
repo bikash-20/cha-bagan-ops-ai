@@ -110,10 +110,24 @@ def enforce_tool_guardrail(
     return GuardrailOutcome(layer="tool", passed=True, code="TOOL_OK", reason="Tool validated", parsed=arguments)
 
 
+def check_no_invented_probabilities(parsed: dict[str, Any]) -> GuardrailOutcome | None:
+    """Reject fabricated numerical confidence percentages per Section 7."""
+    note_text = str(parsed.get("note", "")) + " " + str(parsed.get("narrative", ""))
+    if "confidence_pct" in parsed or "probability" in parsed or FAKE_PROBABILITY_RE.search(note_text):
+        return GuardrailOutcome(
+            layer="output",
+            passed=False,
+            code="INVENTED_PROBABILITY_FORBIDDEN",
+            reason="Model output must not present invented confidence percentages or probabilities (§7)",
+        )
+    return None
+
+
 def enforce_output_guardrail(
     raw_text: str,
     valid_evidence_ids: set[str],
     require_evidence: bool = True,
+    check_probabilities: bool = True,
 ) -> GuardrailOutcome:
     """Layer 3 (Output Guardrail): strict JSON parse, valid store evidence IDs, zero invented probabilities."""
     try:
@@ -144,15 +158,10 @@ def enforce_output_guardrail(
                 reason=f"Cited evidence IDs do not exist in store: {missing}",
             )
 
-    # Section 7 confidence rule: reject fabricated numerical probabilities
-    note_text = str(parsed.get("note", "")) + " " + str(parsed.get("narrative", ""))
-    if "confidence_pct" in parsed or "probability" in parsed or FAKE_PROBABILITY_RE.search(note_text):
-        return GuardrailOutcome(
-            layer="output",
-            passed=False,
-            code="INVENTED_PROBABILITY_FORBIDDEN",
-            reason="Model output must not present invented confidence percentages or probabilities (§7)",
-        )
+    if check_probabilities:
+        prob_fail = check_no_invented_probabilities(parsed)
+        if prob_fail is not None:
+            return prob_fail
 
     return GuardrailOutcome(layer="output", passed=True, code="OUTPUT_OK", reason="Output validated", parsed=parsed)
 

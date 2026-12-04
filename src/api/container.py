@@ -855,6 +855,19 @@ class PlatformContainer:
         prior_corrs = self.audit_store.list_corrections(sig)
         patch_plan = build_field_level_patch_plan(target_ev, all_changes) if target_ev else {}
         exec_mode = "git_pr" if self.active_adapters.get("remediation") == "git_pr" else "simulated"
+        mode = mode_override or self.active_adapters.get("reasoning", "cascade")
+
+        if mode == "fault":
+            # Ensure Scenario A baseline IDs (MET-A4, LOG-A1, SPN-A3, CFG-014) are present when running Scenario R
+            sc_a = self.fixture_repo.get_dataset_meta("scenario-A-corrected")
+            if sc_a is not None:
+                base_ids = (
+                    {m.id for m in self.fixture_repo.list_metrics("scenario-A-corrected")}
+                    | {lg.id for lg in self.fixture_repo.list_logs("scenario-A-corrected")}
+                    | {sp.id for sp in self.fixture_repo.list_spans("scenario-A-corrected")}
+                    | {c.id for c in self.fixture_repo.list_changes("scenario-A-corrected")}
+                )
+                valid_ids = sorted(set(valid_ids) | base_ids)
 
         prompt_payload = {
             "incident_id": incident_id,
@@ -871,7 +884,6 @@ class PlatformContainer:
             "kill_switch": self.kill_switch,
             "prior_corrections": prior_corrs,
         }
-        mode = mode_override or self.active_adapters.get("reasoning", "cascade")
         analysis = self.reasoning_cascade.analyze_incident(
             prompt_payload,
             mode=mode,
