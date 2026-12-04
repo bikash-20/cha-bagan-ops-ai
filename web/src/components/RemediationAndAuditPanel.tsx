@@ -24,6 +24,7 @@ export function RemediationAndAuditPanel({
   const [causeRemoved, setCauseRemoved] = useState(true);
   const [symptomResolved, setSymptomResolved] = useState(true);
   const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [pirPreview, setPirPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadHistory = React.useCallback(async () => {
@@ -170,6 +171,23 @@ export function RemediationAndAuditPanel({
     } catch (err) {
       const msg = err instanceof ApiError ? `[${err.status} ${err.code}] ${err.detail || err.message}` : "Execution refused";
       await loadHistory();
+      setBanner("error", msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function togglePirPreview() {
+    if (pirPreview !== null) {
+      setPirPreview(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ markdown: string }>(`/api/v1/incidents/${incident.id}/pir?format=json`);
+      setPirPreview(res.markdown);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Failed to load PIR";
       setBanner("error", msg);
     } finally {
       setBusy(false);
@@ -469,6 +487,13 @@ export function RemediationAndAuditPanel({
             Immutable Audit Timeline ({events.length})
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void togglePirPreview()}
+              className="rounded border border-slate-300 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+            >
+              {pirPreview !== null ? "Hide PIR" : "Preview PIR"}
+            </button>
             <a
               href={`/api/v1/incidents/${incident.id}/pir?format=markdown`}
               download={`${incident.id}-pir.md`}
@@ -479,6 +504,11 @@ export function RemediationAndAuditPanel({
             <span className="font-mono text-[11px] text-slate-500">Event-Sourced Log</span>
           </div>
         </div>
+        {pirPreview !== null && (
+          <pre className="max-h-60 overflow-y-auto rounded-lg border border-emerald-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 whitespace-pre-wrap">
+            {pirPreview}
+          </pre>
+        )}
         <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 text-xs">
           {events.map((ev) => (
             <div key={ev.event_id} className="py-2 flex items-start justify-between gap-3">

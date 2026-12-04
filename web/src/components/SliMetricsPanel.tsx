@@ -150,6 +150,28 @@ export function SliMetricsPanel({
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
           <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${Math.max(2, uvPct)}%` }} />
         </div>
+        {(Number(sli.canary_total ?? 0) > 0 || Number(sli.shed_total ?? 0) > 0 || sli.exclusions_applied) && (
+          <div className="pt-1.5 border-t border-slate-200 flex flex-wrap gap-1.5 font-mono text-[10px]">
+            {Number(sli.canary_total ?? 0) > 0 && (
+              <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-950">
+                Canary Health: {(Number(sli.canary_error_rate ?? 0) * 100).toFixed(1)}% err ({sli.canary_total} reqs)
+              </span>
+            )}
+            {Number(sli.shed_total ?? 0) > 0 && (
+              <span className="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-sky-900">
+                Shed Rate (RL/429): {(Number(sli.shed_rate ?? 0) * 100).toFixed(1)}% ({sli.shed_total} reqs)
+              </span>
+            )}
+            {Object.values(sli.exclusions_applied ?? {}).map(
+              (ex) =>
+                ex.removed_count > 0 && (
+                  <span key={ex.rule_id} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700">
+                    {ex.rule_id}: -{ex.removed_count} (what-if burn {ex.burn_rate_without_rule.toFixed(1)}x)
+                  </span>
+                ),
+            )}
+          </div>
+        )}
       </div>
 
       {/* Live Transaction Tracking */}

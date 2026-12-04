@@ -179,6 +179,13 @@ class PlatformContainer:
             raise RecordNotFoundError("plan", plan_id)
         return plan
 
+    @staticmethod
+    def _signal_signature(flag_counts: dict[str, int] | None, service_id: str) -> str:
+        if not flag_counts:
+            return f"-:{service_id}"
+        top_flag = min(flag_counts.items(), key=lambda kv: (-int(kv[1]), str(kv[0])))[0]
+        return f"{top_flag}:{service_id}"
+
     def _dataset_decision_clock(self, meta: dict[str, Any] | None) -> datetime:
         if meta:
             ctx = meta.get("context", {})
@@ -278,7 +285,7 @@ class PlatformContainer:
                 injection_findings.append({"source_id": item.source_id, "signal": "change_event", "matched": item.matched_text})
 
         primary_sli = res.sli_requests or res.sli_metrics
-        sig = f"{next(iter(res.correlation.response_flag_counts), '-')}:{service_id}"
+        sig = self._signal_signature(res.correlation.response_flag_counts, service_id)
         prior_corrs = tuple(self.audit_store.list_corrections(sig))
         attr = attribute_incident(
             dataset_id=dataset_id,
@@ -423,7 +430,7 @@ class PlatformContainer:
                 prev_claim.get("object_name") != new_claim["object_name"]
                 or prev_claim.get("field_path") != new_claim["field_path"]
             ):
-                sig = f"{next(iter(inc['correlation'].get('response_flag_counts', {})), '-')}:{inc['service_id']}"
+                sig = self._signal_signature(inc.get("correlation", {}).get("response_flag_counts"), inc["service_id"])
                 self.audit_store.add_correction(
                     {
                         "correction_id": f"COR-{len(self.audit_store.list_all_corrections()) + 1:03d}",
@@ -844,7 +851,7 @@ class PlatformContainer:
             | {c.commit_sha for c in changes if c.commit_sha}
             | {str(ev["id"]) for ev in inc.get("correlation", {}).get("evidence_items", []) if ev.get("id")}
         )
-        sig = f"{next(iter(inc.get('correlation', {}).get('response_flag_counts', {})), '-')}:{svc}"
+        sig = self._signal_signature(inc.get("correlation", {}).get("response_flag_counts"), svc)
         prior_corrs = self.audit_store.list_corrections(sig)
         patch_plan = build_field_level_patch_plan(target_ev, all_changes) if target_ev else {}
         exec_mode = "git_pr" if self.active_adapters.get("remediation") == "git_pr" else "simulated"

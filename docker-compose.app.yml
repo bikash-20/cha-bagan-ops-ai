@@ -79,5 +79,11 @@ services:
     ports: ["8080:8080"]
     depends_on: [api-1, api-2]
 
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    depends_on: [lb]
+
 volumes:
   pg-data: {}

@@ -59,3 +59,40 @@ def test_meta_otel_prometheus_calibration_pir_outbox_and_scenario_a_budget(tmp_p
     assert pir_md.status_code == 200
     assert f"# Post-Incident Review — {inc['id']}" in pir_md.text
     assert "98.36% remaining" in pir_md.text
+
+    # Worker Stall -> FIRING alert -> run_once clears it cleanly
+    ctr.audit_store.worker_heartbeats["worker-test-1"]["last_beat_at"] = "2020-01-01T00:00:00+00:00"
+    stalled_alerts = {a["alert_name"]: a["state"] for a in client.get("/api/v1/admin/telemetry").json()["alerts"]}
+    assert stalled_alerts["WorkerStalledOrQueueBacklog"] == "FIRING"
+    run_once(store=ctr.audit_store, worker_id="worker-test-1")
+    recovered_alerts = {a["alert_name"]: a["state"] for a in client.get("/api/v1/admin/telemetry").json()["alerts"]}
+    assert recovered_alerts["WorkerStalledOrQueueBacklog"] == "CLEARED"
+
+    # R14 Learning Loop: operator correction on INC-001 influences subsequent INC-002 attribution & reasoning
+    orig_field = inc["attributed_cause"]["field_path"]
+    alt_field = (
+        "trafficPolicy.connectionPool.tcp.maxConnections"
+        if orig_field != "trafficPolicy.connectionPool.tcp.maxConnections"
+        else "trafficPolicy.connectionPool.http.http1MaxPendingRequests"
+    )
+    corr = client.post(
+        f"/api/v1/incidents/{inc['id']}/attribution",
+        headers=sre_hdr,
+        json={
+            "decision": "confirm",
+            "object_kind": "DestinationRule",
+            "object_name": "ledger-service",
+            "field": alt_field,
+            "previous_value": "200",
+            "current_value": "20",
+            "change_event": "a41f9c2",
+            "rationale": "Explicit pool limit field prioritized",
+        },
+    )
+    assert corr.status_code == 200
+    ev2 = client.post("/api/v1/incidents/evaluate", json={"dataset_id": ds_a, "service_id": "payments-api"}).json()
+    inc2_id = ev2["incident"]["id"]
+    assert len(ev2["attribution"]["influenced_by_corrections"]) >= 1
+    ana2 = client.post(f"/api/v1/incidents/{inc2_id}/analyze", headers=sre_hdr, json={"mode": "rules"}).json()
+    assert len(ana2["analysis"]["prior_corrections_applied"]) >= 1
+    assert client.get("/api/v1/calibration").json()["metrics"]["corrections_recorded"] >= 1

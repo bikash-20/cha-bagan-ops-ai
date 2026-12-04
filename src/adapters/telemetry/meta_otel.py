@@ -45,8 +45,9 @@ class PlatformTelemetryTracker:
             registry=self.registry,
         )
 
-        provider = TracerProvider(resource=Resource.create({"service.name": os.getenv("INSTANCE_ID", service_name)}))
-        trace.set_tracer_provider(provider)
+        if isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
+            provider = TracerProvider(resource=Resource.create({"service.name": os.getenv("INSTANCE_ID", service_name)}))
+            trace.set_tracer_provider(provider)
         self.tracer = trace.get_tracer(service_name)
 
     def record_request(self, method: str, route: str, status_code: int, duration_ms: float) -> None:

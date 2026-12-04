@@ -46,6 +46,22 @@ export interface SLISummary {
   raw_errors: number;
   user_visible_total: number;
   user_visible_errors: number;
+  canary_total?: number;
+  canary_errors?: number;
+  canary_error_rate?: number;
+  shed_total?: number;
+  shed_rate?: number;
+  exclusions_applied?: Record<
+    string,
+    {
+      rule_id: string;
+      enabled: boolean;
+      removed_count: number;
+      error_rate_without_rule: number;
+      burn_rate_without_rule: number;
+      explanation: string;
+    }
+  >;
   internal_error_rate: number;
   user_visible_error_rate: number;
   amplification_factor: number;
