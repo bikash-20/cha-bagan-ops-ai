@@ -1,0 +1,282 @@
+"""Fixture & Fault-Injection Telemetry Repository implementing MetricsQuery, LogQuery, TraceQuery, ChangeEventPort."""
+
+from __future__ import annotations
+
+import json
+import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from adapters.telemetry.acl import (
+    compute_obs_key,
+    parse_change_events,
+    parse_compact_requests,
+    parse_otlp_payload,
+    parse_part1_logs_and_spans,
+    parse_part1_metrics,
+    parse_part2_counters,
+)
+from domain_core.models import (
+    ChangeEvent,
+    LogLine,
+    MetricSeries,
+    RequestObservation,
+    TelemetryOrigin,
+    TraceSpan,
+)
+
+
+class FixtureTelemetryRepository:
+    """In-memory repository for fixtures and [SIMULATED] fault-injection runs with obs_key deduplication."""
+
+    def __init__(self, fixtures_dir: Path) -> None:
+        self._fixtures_dir = fixtures_dir
+        self._datasets: dict[str, dict[str, Any]] = {}
+        self._requests: dict[str, dict[str, RequestObservation]] = {}
+        self._metrics: dict[str, dict[str, MetricSeries]] = {}
+        self._logs: dict[str, dict[str, LogLine]] = {}
+        self._spans: dict[str, dict[str, TraceSpan]] = {}
+        self._changes: dict[str, list[ChangeEvent]] = {}
+
+    def get_dataset_meta(self, dataset_id: str) -> dict[str, Any] | None:
+        return self._datasets.get(dataset_id)
+
+    def list_datasets(self) -> list[dict[str, Any]]:
+        return list(self._datasets.values())
+
+    def load_scenario(
+        self,
+        scenario: str,
+        reading_mode: str = "corrected",
+        variant: str | None = None,
+        dataset_id: str | None = None,
+    ) -> dict[str, Any]:
+        if variant:
+            path = self._fixtures_dir / "advanced" / "variants" / f"{variant}.json"
+            source_kind = "part2_variant"
+            ds_id = dataset_id or f"variant-{variant}"
+        elif scenario.upper() in {"I", "J", "K", "L", "M", "N", "O", "P", "Q"}:
+            path = self._fixtures_dir / "advanced" / f"scenario-{scenario.upper()}.json"
+            source_kind = "part2_advanced"
+            ds_id = dataset_id or f"scenario-{scenario.upper()}"
+        else:
+            sid = scenario.upper()
+            base = self._fixtures_dir / "corrected" if reading_mode == "corrected" else self._fixtures_dir
+            path = base / f"scenario-{sid}.compact.json"
+            source_kind = "part1_corrected" if reading_mode == "corrected" else "part1_compact"
+            ds_id = dataset_id or f"scenario-{sid}-{reading_mode}"
+
+        if not path.exists():
+            raise FileNotFoundError(f"Fixture not found: {path}")
+
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        origin = TelemetryOrigin.FIXTURE
+
+        req_map = self._requests.setdefault(ds_id, {})
+        met_map = self._metrics.setdefault(ds_id, {})
+        log_map = self._logs.setdefault(ds_id, {})
+        spn_map = self._spans.setdefault(ds_id, {})
+
+        if "request_observations" in doc:
+            for k, r in parse_compact_requests(doc, origin=origin):
+                req_map.setdefault(k, r)
+            for k, m in parse_part1_metrics(doc, origin=origin):
+                met_map.setdefault(k, m)
+            l_items, s_items = parse_part1_logs_and_spans(doc)
+            for k, lg in l_items:
+                log_map.setdefault(k, lg)
+            for k, sp in s_items:
+                spn_map.setdefault(k, sp)
+        else:
+            for k, m in parse_part2_counters(doc, origin=origin):
+                met_map.setdefault(k, m)
+            l_items, s_items = parse_otlp_payload(doc["otlp"]["traces"], doc["otlp"]["logs"])
+            for k, lg in l_items:
+                log_map.setdefault(k, lg)
+            for k, sp in s_items:
+                spn_map.setdefault(k, sp)
+
+        self._changes[ds_id] = parse_change_events(doc)
+        meta = {
+            "dataset_id": ds_id,
+            "title": doc.get("title", scenario),
+            "scenario_code": variant or scenario.upper(),
+            "source_kind": source_kind,
+            "reading_mode": reading_mode,
+            "origin": origin,
+            "origin_badge": origin.ui_badge,
+            "window": doc["window"],
+            "context": doc.get("context", {}),
+            "counts": {
+                "requests": len(req_map),
+                "metrics": len(met_map),
+                "logs": len(log_map),
+                "spans": len(spn_map),
+                "changes": len(self._changes[ds_id]),
+            },
+        }
+        self._datasets[ds_id] = meta
+        return meta
+
+    def inject_fault(
+        self,
+        service_id: str,
+        fault_type: str,
+        merchant_id: str | None = None,
+        duration_minutes: int = 5,
+        rps: int = 10,
+        dataset_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Inject a controlled [SIMULATED] fault dataset separate from [MEASURED] production data."""
+        ds_id = dataset_id or f"sim-{service_id}-{fault_type}-{int(datetime.now(UTC).timestamp())}"
+        end_ts = datetime.now(UTC)
+        start_ts = end_ts - timedelta(minutes=duration_minutes)
+        total = duration_minutes * 60 * rps
+        rng = random.Random(ds_id)
+
+        req_map = self._requests.setdefault(ds_id, {})
+        met_map = self._metrics.setdefault(ds_id, {})
+        log_map = self._logs.setdefault(ds_id, {})
+        spn_map = self._spans.setdefault(ds_id, {})
+
+        pending_tx = 0
+        stuck_tx = 0
+        failed_tx = 0
+        recovered_tx = 0
+
+        for n in range(1, total + 1):
+            offset_sec = (n - 1) // rps
+            ts = start_ts + timedelta(seconds=offset_sec)
+            outcome = "error" if fault_type in ("100_percent_failure", "service_unavailable", "tx_failure") else "success"
+            latency = int(rng.gauss(1400, 180)) if fault_type == "increased_latency" else (6 if outcome == "error" else 48)
+            if fault_type == "tx_failure":
+                if n % 5 == 0:
+                    stuck_tx += 1
+                elif n % 7 == 0:
+                    pending_tx += 1
+                else:
+                    failed_tx += 1
+            elif outcome == "error":
+                failed_tx += 1
+            else:
+                recovered_tx += 1
+
+            obs_id = f"REQ-{n:05d}"
+            req = RequestObservation(
+                id=obs_id,
+                ts_utc=ts,
+                route="/v1/payments/charge",
+                service_id=service_id,
+                outcome=outcome,
+                attempt_number=1,
+                is_canary=False,
+                mesh_rejected=False,
+                latency_ms=max(1, latency),
+                origin=TelemetryOrigin.SIMULATED,
+            )
+            req_map[compute_obs_key("sim_req", obs_id, ts.isoformat(), fault_type)] = req
+
+        flag = "UH" if fault_type == "service_unavailable" else ("UT" if fault_type == "increased_latency" else "UO")
+        m_tot = MetricSeries(
+            id="MET-SIM-1",
+            name="http_requests_total",
+            metric_type="counter",
+            labels={"service": service_id, "source": "gateway-edge", "origin": "simulated"},
+            window_start=start_ts,
+            window_end=end_ts,
+            value_scalar=float(total),
+            origin=TelemetryOrigin.SIMULATED,
+        )
+        m_err = MetricSeries(
+            id="MET-SIM-2",
+            name="http_requests_errors_total",
+            metric_type="counter",
+            labels={"service": service_id, "source": "gateway-edge", "origin": "simulated"},
+            window_start=start_ts,
+            window_end=end_ts,
+            value_scalar=float(failed_tx + stuck_tx),
+            origin=TelemetryOrigin.SIMULATED,
+        )
+        met_map["sim:1"] = m_tot
+        met_map["sim:2"] = m_err
+
+        trace_id = f"simtrace-{ds_id[-8:]}"
+        log_map["sim:log1"] = LogLine(
+            id="LOG-SIM-1",
+            ts_utc=end_ts,
+            service_id=service_id,
+            level="error",
+            message=f"[SIMULATED FAULT] {fault_type} injected on {service_id}" + (f" merchant={merchant_id}" if merchant_id else ""),
+            trace_id=trace_id,
+            response_flags=flag,
+            reporter="source",
+        )
+        spn_map["sim:spn1"] = TraceSpan(
+            id="SPN-SIM-1",
+            trace_id=trace_id,
+            span_id="sim-cli-1",
+            parent_span_id="sim-root-1",
+            service_id=service_id,
+            span_kind="CLIENT",
+            status_code="ERROR",
+            start_ts_utc=end_ts,
+            duration_ms=1400.0 if fault_type == "increased_latency" else 8.0,
+            attributes={"http.response.status_code": 503, "response_flags": flag, "telemetry.origin": "simulated"},
+        )
+        self._changes[ds_id] = []
+
+        meta = {
+            "dataset_id": ds_id,
+            "title": f"Simulated Fault: {fault_type} on {service_id}",
+            "scenario_code": None,
+            "source_kind": "fault_injection",
+            "reading_mode": "live",
+            "origin": TelemetryOrigin.SIMULATED,
+            "origin_badge": TelemetryOrigin.SIMULATED.ui_badge,
+            "service_id": service_id,
+            "merchant_id": merchant_id,
+            "window": {"start": start_ts.isoformat(), "end": end_ts.isoformat(), "requests_per_second": rps},
+            "context": {"injected_fault": fault_type, "merchant_id": merchant_id, "origin": "simulated"},
+            "transactions": {
+                "pending": pending_tx,
+                "stuck": stuck_tx,
+                "failed": failed_tx,
+                "recovered": recovered_tx,
+            },
+        }
+        self._datasets[ds_id] = meta
+        return meta
+
+    def list_requests(self, dataset_id: str, service_id: str) -> list[RequestObservation]:
+        return [r for r in self._requests.get(dataset_id, {}).values() if r.service_id == service_id]
+
+    def list_metrics(self, dataset_id: str, service_id: str | None = None) -> list[MetricSeries]:
+        return list(self._metrics.get(dataset_id, {}).values())
+
+    def list_logs(
+        self, dataset_id: str, service_id: str | None = None, trace_id: str | None = None
+    ) -> list[LogLine]:
+        logs = list(self._logs.get(dataset_id, {}).values())
+        if service_id:
+            logs = [lg for lg in logs if lg.service_id == service_id]
+        if trace_id:
+            logs = [lg for lg in logs if lg.trace_id == trace_id]
+        return logs
+
+    def list_spans(
+        self, dataset_id: str, service_id: str | None = None, trace_id: str | None = None
+    ) -> list[TraceSpan]:
+        spans = list(self._spans.get(dataset_id, {}).values())
+        if service_id:
+            spans = [sp for sp in spans if sp.service_id == service_id]
+        if trace_id:
+            spans = [sp for sp in spans if sp.trace_id == trace_id]
+        return spans
+
+    def list_changes(
+        self,
+        dataset_id: str,
+        sources: tuple[str, ...] = ("git", "gitops", "k8s_audit", "feature_flag"),
+    ) -> list[ChangeEvent]:
+        return [c for c in self._changes.get(dataset_id, []) if c.source in sources]
