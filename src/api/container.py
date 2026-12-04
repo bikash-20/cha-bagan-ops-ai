@@ -13,6 +13,7 @@ import yaml
 
 from adapters.clock import SystemUTCClock
 from adapters.persistence.in_memory_store import InMemoryAuditStore
+from adapters.reasoning.providers import CascadeReasoningAdapter, probe_reasoning_providers
 from adapters.remediation.git_pr import GitPullRequestAdapter
 from adapters.remediation.simulated import SimulatedClusterAdapter
 from adapters.resilience import CircuitBreaker, QueryBudgetTracker
@@ -38,6 +39,7 @@ from domain_core.models import (
     IncidentStatus,
     LadderLevel,
     TelemetryOrigin,
+    TrajectoryStep,
 )
 from domain_core.observe_correlate import ObserveCorrelateResult, run_observe_and_correlate
 from domain_core.safety import SafetyActionRequest, SafetyChain, SafetyContext
@@ -114,6 +116,10 @@ class PlatformContainer:
         self.plans: dict[str, dict[str, Any]] = {}
         self.service_budgets: dict[str, float] = {sid: 1.0 for sid in self.slo_configs}
         self.safety_chain = SafetyChain.default()
+        self.reasoning_cascade = CascadeReasoningAdapter(
+            agent_cfg=self.agent_raw,
+            faults_path=self.fixtures_dir / "agentic" / "llm-faults.json",
+        )
         self.clock = SystemUTCClock()
         self._inc_seq = 0
         self._plan_seq = 0
@@ -307,6 +313,7 @@ class PlatformContainer:
             "missing_evidence": list(attr.missing_evidence),
             "blast_radius": attr.blast_radius,
             "prompt_injections": injection_findings,
+            "reasoning_trace": None,
             "cause_removed": False,
             "symptom_resolved": False,
             "recovery_verified": False,
@@ -536,12 +543,30 @@ class PlatformContainer:
 
     def approve_plan(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
         inc = self._get_incident_or_404(incident_id)
+        if IncidentStatus(inc["status"]) in (IncidentStatus.RESOLVED, IncidentStatus.VERIFYING):
+            raise InvalidStateTransitionError(inc["status"], "APPROVAL")
         plan_id = payload["plan_id"]
         if plan_id not in self.plans or self.plans[plan_id]["incident_id"] != incident_id:
             raise RecordNotFoundError("plan", plan_id)
         plan = self.plans[plan_id]
         decision = payload["decision"]
         rationale = str(payload.get("rationale") or "")
+
+        cur_approval = plan["approval_state"]
+        if cur_approval not in ("PENDING", "NOT_REQUIRED"):
+            same_approve = decision in ("approve", "edit_and_approve") and cur_approval in ("APPROVED", "EDITED_APPROVED")
+            same_other = decision.upper() == cur_approval
+            if same_approve or same_other:
+                self._append_event(
+                    incident_id,
+                    plan_id,
+                    "approval_replayed",
+                    principal.email,
+                    f"Duplicate approval '{decision}' suppressed; original state {cur_approval} preserved",
+                    {"duplicate_approval": True, "approved_by": plan.get("approved_by")},
+                )
+                return {"incident": inc, "plan": plan, "duplicate_approval": True}
+            raise InvalidStateTransitionError(cur_approval, decision.upper())
 
         if decision in ("approve", "edit_and_approve"):
             if decision == "edit_and_approve" and payload.get("edited_actions"):
@@ -700,6 +725,17 @@ class PlatformContainer:
         inc["symptom_resolved"] = split["symptom_resolved"]
         inc["recovery_verified"] = split["verified"]
         inc["status"] = split["next_status"]
+        if split["verified"] and inc.get("transactions"):
+            tx = dict(inc["transactions"])
+            newly_recovered = int(tx.get("failed", 0)) + int(tx.get("stuck", 0))
+            tx["failed"] = 0
+            tx["stuck"] = 0
+            tx["pending"] = 0
+            tx["recovered"] = int(tx.get("recovered", 0)) + newly_recovered
+            inc["transactions"] = tx
+            meta = self.fixture_repo.get_dataset_meta(inc["dataset_id"])
+            if meta and "transactions" in meta:
+                meta["transactions"] = dict(tx)
         inc["updated_at"] = self.clock.now_utc().isoformat()
         self.audit_store.save_incident(inc)
 
@@ -738,6 +774,98 @@ class PlatformContainer:
             {"status": IncidentStatus.RESOLVED.value, "budget_consumed": consumed},
         )
         return {"incident": inc}
+
+    def reasoning_status(self) -> dict[str, Any]:
+        return {
+            "active_adapter": self.active_adapters.get("reasoning", "cascade"),
+            "providers": probe_reasoning_providers(self.agent_raw),
+        }
+
+    def analyze_incident(
+        self,
+        incident_id: str,
+        principal: Principal,
+        mode_override: str | None = None,
+        fault_id: str | None = None,
+    ) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        ds_id = inc["dataset_id"]
+        svc = inc["service_id"]
+        meta = self.fixture_repo.get_dataset_meta(ds_id)
+        use_live = meta is None
+        m_port, l_port, t_port, _ = self._ports_for_source("live" if use_live else "fixture")
+
+        metrics = m_port.list_metrics(ds_id, svc)
+        logs = l_port.list_logs(ds_id)
+        spans = t_port.list_spans(ds_id)
+        changes = self.fixture_repo.list_changes(ds_id) if not use_live else []
+        target_ev, all_changes = self._find_target_change(inc)
+
+        valid_ids = sorted(
+            {m.id for m in metrics}
+            | {lg.id for lg in logs}
+            | {sp.id for sp in spans}
+            | {c.id for c in changes}
+            | {c.commit_sha for c in changes if c.commit_sha}
+            | {str(ev["id"]) for ev in inc.get("correlation", {}).get("evidence_items", []) if ev.get("id")}
+        )
+        sig = f"{next(iter(inc.get('correlation', {}).get('response_flag_counts', {})), '-')}:{svc}"
+        prior_corrs = self.audit_store.list_corrections(sig)
+        patch_plan = build_field_level_patch_plan(target_ev, all_changes) if target_ev else {}
+        exec_mode = "git_pr" if self.active_adapters.get("remediation") == "git_pr" else "simulated"
+
+        prompt_payload = {
+            "incident_id": incident_id,
+            "service_id": svc,
+            "origin_badge": inc["origin_badge"],
+            "severity": inc["severity"],
+            "certainty_level": inc["certainty_level"],
+            "detected_failure_modes": inc.get("correlation", {}).get("detected_failure_modes", []),
+            "valid_evidence_ids": valid_ids,
+            "attributed_cause": inc.get("attributed_cause"),
+            "suggested_patch": patch_plan,
+            "execution_mode": exec_mode,
+            "autonomy_level": inc["autonomy_level"],
+            "kill_switch": self.kill_switch,
+            "prior_corrections": prior_corrs,
+        }
+        mode = mode_override or self.active_adapters.get("reasoning", "cascade")
+        analysis = self.reasoning_cascade.analyze_incident(
+            prompt_payload,
+            mode=mode,
+            fault_id=fault_id,
+            role=principal.role,
+        )
+        analysis["origin_badge"] = inc["origin_badge"]
+        analysis["prior_corrections_applied"] = [str(c.get("correction_id")) for c in prior_corrs if c.get("correction_id")]
+        inc["reasoning_trace"] = analysis
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+
+        self.audit_store.save_trajectory_step(
+            incident_id,
+            TrajectoryStep(
+                step_index=len(self.audit_store.trajectories.get(incident_id, [])) + 1,
+                agent_role=principal.role,
+                provider_used=str(analysis["provider_used"]),
+                input_digest=f"{ds_id}:{svc}:{mode}",
+                reasoning_summary=f"provider={analysis['provider_used']} blocked={analysis['blocked_by_guardrails']}",
+                tool_name=f"reasoning:{analysis['provider_used']}",
+                arguments={"mode": mode, "fault_id": fault_id},
+                result={"blocked": analysis["blocked_by_guardrails"], "proposal": analysis.get("structured_proposal")},
+                guardrail_decisions=tuple(analysis.get("guardrail_checks", [])),
+                duration_ms=int(sum(a.get("latency_ms", 0) for a in analysis.get("cascade_attempts", []))),
+            ),
+        )
+        self._append_event(
+            incident_id,
+            incident_id,
+            "guardrail_blocked" if analysis["blocked_by_guardrails"] else "reasoning_completed",
+            f"reasoning:{analysis['provider_used']}",
+            f"Reasoning via {analysis['provider_used']} ({analysis['model_used']}) blocked={analysis['blocked_by_guardrails']}",
+            {"cascade_attempts": analysis["cascade_attempts"], "blocked": analysis["blocked_by_guardrails"]},
+        )
+        return {"incident": inc, "analysis": analysis}
 
     def toggle_kill_switch(self, enabled: bool, principal: Principal) -> dict[str, Any]:
         self.kill_switch = enabled

@@ -7,6 +7,7 @@ from dataclasses import asdict
 from typing import Any
 
 from fastapi import FastAPI, Header, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -123,9 +124,26 @@ class AdapterSwapRequest(BaseModel):
     reasoning: str | None = None
 
 
+class AnalyzeIncidentRequest(BaseModel):
+    mode: str | None = None
+    fault_id: str | None = None
+
+
 def create_app(container: PlatformContainer | None = None) -> FastAPI:
     ctr = container or PlatformContainer.from_root()
-    app = FastAPI(title="CHA-BAGAN OPS AI", version="0.3.0")
+    app = FastAPI(title="CHA-BAGAN OPS AI", version="0.4.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
@@ -185,6 +203,26 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
     @app.get("/api/v1/services")
     def list_services() -> dict[str, Any]:
         return {"services": CHALLENGE_SERVICES}
+
+    @app.get("/api/v1/datasets")
+    def list_datasets() -> dict[str, Any]:
+        items = []
+        for meta in ctr.fixture_repo._datasets.values():
+            origin = meta["origin"]
+            items.append(
+                {
+                    "dataset_id": meta["dataset_id"],
+                    "title": meta["title"],
+                    "scenario_code": meta.get("scenario_code"),
+                    "source_kind": meta.get("source_kind"),
+                    "origin": origin.value if hasattr(origin, "value") else str(origin),
+                    "origin_badge": meta.get("origin_badge", "SIMULATED"),
+                    "service_id": meta.get("service_id"),
+                    "merchant_id": meta.get("merchant_id"),
+                    "transactions": meta.get("transactions"),
+                }
+            )
+        return {"datasets": list(reversed(items))}
 
     @app.post("/api/v1/datasets/load")
     def load_dataset(req: LoadDatasetRequest) -> dict[str, Any]:
@@ -328,6 +366,17 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
             raise RecordNotFoundError("incident", incident_id)
         return inc
 
+    @app.post("/api/v1/incidents/{incident_id}/analyze")
+    def analyze_incident(
+        incident_id: str,
+        req: AnalyzeIncidentRequest | None = None,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = _auth_principal(authorization)
+        require_roles(principal, ("SRE_ONCALL", "PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "analyze_incident")
+        body = req or AnalyzeIncidentRequest()
+        return ctr.analyze_incident(incident_id, principal=principal, mode_override=body.mode, fault_id=body.fault_id)
+
     @app.post("/api/v1/incidents/{incident_id}/attribution")
     def confirm_attribution(
         incident_id: str,
@@ -431,14 +480,17 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         require_roles(principal, ("PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "toggle_kill_switch")
         return ctr.toggle_kill_switch(req.enabled, principal)
 
+    @app.get("/api/v1/controls/reasoning-status")
+    def reasoning_status() -> dict[str, Any]:
+        return ctr.reasoning_status()
+
     @app.patch("/api/v1/controls/adapters")
     def swap_adapters(
         req: AdapterSwapRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        if authorization is not None:
-            principal = _auth_principal(authorization)
-            require_roles(principal, ("PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "swap_adapters")
+        principal = _auth_principal(authorization)
+        require_roles(principal, ("PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "swap_adapters")
         for k, v in req.model_dump(exclude_none=True).items():
             ctr.active_adapters[k] = v
         return {"active_adapters": ctr.active_adapters}
