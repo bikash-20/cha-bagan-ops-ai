@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,13 +21,45 @@ from domain_core.models import TrajectoryStep
 class PostgresAuditStore:
     """Multi-instance PostgreSQL store backed by db/migrations/001_initial_schema.sql."""
 
-    def __init__(self, database_url: str, root_dir: Path | None = None) -> None:
+    def __init__(self, database_url: str, root_dir: Path | None = None, pool_size: int = 20) -> None:
         self.database_url = database_url
         self.root_dir = root_dir or Path(__file__).resolve().parent.parent.parent.parent
+        self._pool: queue.LifoQueue[psycopg.Connection[dict[str, Any]]] = queue.LifoQueue(maxsize=pool_size)
+        self._sem = threading.BoundedSemaphore(pool_size)
         self._bootstrap_schema()
 
-    def _connect(self) -> psycopg.Connection[dict[str, Any]]:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    @contextmanager
+    def _connect(self) -> Iterator[psycopg.Connection[dict[str, Any]]]:
+        """Bounded LIFO connection pool preventing PostgreSQL max_connections exhaustion under load."""
+        self._sem.acquire()
+        conn: psycopg.Connection[dict[str, Any]] | None = None
+        try:
+            try:
+                conn = self._pool.get_nowait()
+                if conn.closed or conn.broken:
+                    conn = None
+            except queue.Empty:
+                conn = None
+
+            if conn is None:
+                conn = psycopg.connect(self.database_url, row_factory=dict_row)
+
+            yield conn
+
+            if not conn.closed and not conn.broken:
+                if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                    conn.rollback()
+                self._pool.put_nowait(conn)
+                conn = None
+        except Exception:
+            if conn is not None and not conn.closed:
+                conn.close()
+            conn = None
+            raise
+        finally:
+            if conn is not None and not conn.closed:
+                conn.close()
+            self._sem.release()
 
     def _bootstrap_schema(self) -> None:
         ddl_path = self.root_dir / "db" / "migrations" / "001_initial_schema.sql"
@@ -181,6 +217,15 @@ class PostgresAuditStore:
                 ),
             )
             conn.commit()
+
+    def next_trajectory_step_index(self, incident_id: str) -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(MAX(step_index), 0) + 1 AS next_idx FROM agent_trajectories WHERE incident_id = %s",
+                (incident_id,),
+            )
+            row = cur.fetchone()
+        return int(row["next_idx"]) if row else 1
 
     def save_trajectory_step(self, incident_id: str, step: TrajectoryStep) -> None:
         with self._connect() as conn, conn.cursor() as cur:
@@ -353,6 +398,7 @@ class PostgresAuditStore:
                     %s, %s, %s, %s, %s::jsonb
                 )
                 ON CONFLICT (id) DO UPDATE SET
+                    actions_json = EXCLUDED.actions_json,
                     approval_state = EXCLUDED.approval_state,
                     approved_by = EXCLUDED.approved_by,
                     approval_rationale = EXCLUDED.approval_rationale,
@@ -388,6 +434,41 @@ class PostgresAuditStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT saga_state_json FROM remediation_plans WHERE incident_id = %s ORDER BY created_at ASC", (incident_id,))
             return [dict(r["saga_state_json"]) for r in cur.fetchall() if r["saga_state_json"]]
+
+    def get_runtime_controls(self) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT kill_switch, default_autonomy, active_adapters FROM runtime_controls WHERE id = 1")
+            row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "kill_switch": bool(row["kill_switch"]),
+            "default_autonomy": str(row["default_autonomy"]),
+            "active_adapters": dict(row["active_adapters"] or {}),
+        }
+
+    def save_runtime_controls(
+        self,
+        kill_switch: bool,
+        default_autonomy: str,
+        active_adapters: dict[str, str],
+        updated_by: str = "system",
+    ) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO runtime_controls (id, kill_switch, default_autonomy, per_action_json, active_adapters, updated_by)
+                VALUES (1, %s, %s, '{}'::jsonb, %s::jsonb, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    kill_switch = EXCLUDED.kill_switch,
+                    default_autonomy = EXCLUDED.default_autonomy,
+                    active_adapters = EXCLUDED.active_adapters,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = NOW()
+                """,
+                (bool(kill_switch), str(default_autonomy), json.dumps(active_adapters), updated_by),
+            )
+            conn.commit()
 
     def enqueue_outbox(self, aggregate_id: str, topic: str, payload: dict[str, Any]) -> dict[str, Any]:
         msg_id = f"OUT-{uuid.uuid4().hex[:12]}"

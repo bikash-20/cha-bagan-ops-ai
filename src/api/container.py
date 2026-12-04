@@ -34,6 +34,7 @@ from domain_core.calibration import (
 )
 from domain_core.errors import (
     ForbiddenRoleError,
+    InvalidInputError,
     InvalidStateTransitionError,
     RecordNotFoundError,
 )
@@ -45,6 +46,7 @@ from domain_core.models import (
     IdempotencyClass,
     IncidentStatus,
     LadderLevel,
+    Severity,
     TelemetryOrigin,
     TrajectoryStep,
 )
@@ -125,6 +127,15 @@ class PlatformContainer:
         self._git_repo_dir = git_repo_dir or Path(tempfile.gettempdir()) / "cha-bagan-gitops-sim"
         self.git_pr_remediation = GitPullRequestAdapter(self._git_repo_dir)
         self.audit_store = create_audit_store(database_url or os.getenv("DATABASE_URL"), root_dir=self.root_dir)
+        existing_rc = self.audit_store.get_runtime_controls()
+        if existing_rc is not None:
+            self.kill_switch = bool(existing_rc.get("kill_switch", self.kill_switch))
+            if existing_rc.get("active_adapters"):
+                self.active_adapters.update(existing_rc["active_adapters"])
+        else:
+            self.audit_store.save_runtime_controls(
+                self.kill_switch, self.default_autonomy.value, self.active_adapters, updated_by="bootstrap"
+            )
         self.meta_telemetry = PlatformTelemetryTracker()
         self.service_budgets: dict[str, float] = {sid: 1.0 for sid in self.slo_configs}
         self.safety_chain = SafetyChain.default()
@@ -146,7 +157,15 @@ class PlatformContainer:
         resolved = root_dir or Path(__file__).resolve().parent.parent.parent
         return cls(resolved, git_repo_dir=git_repo_dir, database_url=database_url)
 
+    def _sync_runtime_controls(self) -> None:
+        rc = self.audit_store.get_runtime_controls()
+        if rc is not None:
+            self.kill_switch = bool(rc.get("kill_switch", self.kill_switch))
+            if rc.get("active_adapters"):
+                self.active_adapters.update(rc["active_adapters"])
+
     def _ports_for_source(self, source: str | None) -> tuple[Any, Any, Any, TelemetryOrigin]:
+        self._sync_runtime_controls()
         use_live = source == "live" or (
             source is None and self.active_adapters.get("metrics") == "prometheus"
         )
@@ -155,6 +174,7 @@ class PlatformContainer:
         return self.fixture_repo, self.fixture_repo, self.fixture_repo, TelemetryOrigin.FIXTURE
 
     def _active_remediation_port(self) -> Any:
+        self._sync_runtime_controls()
         if self.active_adapters.get("remediation") == "git_pr":
             return self.git_pr_remediation
         return self.sim_remediation
@@ -205,6 +225,16 @@ class PlatformContainer:
                 ExclusionRuleSpec(id=r.id, enabled=bool(ex_map.get(r.id, r.enabled)), match_field=r.match_field)
                 for r in cur.exclusions
             )
+        raw_bm = str(patch.get("budgeting_method", cur.budgeting_method.value))
+        raw_lb = str(patch.get("lookback_mode", cur.lookback_mode.value))
+        if raw_lb == "rolling_72h":
+            raw_lb = cur.lookback_mode.value
+        try:
+            bm = BudgetingMethod(raw_bm)
+            lb = LookbackMode(raw_lb)
+        except ValueError as exc:
+            raise InvalidInputError("Invalid SLO enum parameter", str(exc)) from exc
+
         updated = SLOConfig(
             id=cur.id,
             service_id=cur.service_id,
@@ -212,8 +242,8 @@ class PlatformContainer:
             edge_path=cur.edge_path,
             objective=float(patch.get("objective", cur.objective)),
             window_days=int(patch.get("window_days", cur.window_days)),
-            budgeting_method=BudgetingMethod(str(patch.get("budgeting_method", cur.budgeting_method.value))),
-            lookback_mode=LookbackMode(str(patch.get("lookback_mode", cur.lookback_mode.value))),
+            budgeting_method=bm,
+            lookback_mode=lb,
             latency_threshold_ms=float(patch.get("latency_threshold_ms", cur.latency_threshold_ms)),
             latency_objective=float(patch.get("latency_objective", cur.latency_objective)),
             min_traffic_rpm=cur.min_traffic_rpm,
@@ -408,6 +438,8 @@ class PlatformContainer:
                 raise ForbiddenRoleError(f"confirm attribution for {target_obj}", f"SERVICE_OWNER ({target_obj}), SRE_ONCALL, PLATFORM_ENGINEER")
 
         decision = payload.get("decision", "confirm")
+        if decision not in ("confirm", "decline"):
+            raise InvalidInputError("Invalid attribution decision", "decision must be 'confirm' or 'decline'")
         if decision == "decline":
             assert_valid_transition(IncidentStatus(inc["status"]), IncidentStatus.NEEDS_REVIEW)
             inc["status"] = IncidentStatus.NEEDS_REVIEW.value
@@ -460,14 +492,21 @@ class PlatformContainer:
     def patch_incident(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
         inc = self._get_incident_or_404(incident_id)
         if payload.get("severity"):
-            inc["severity"] = payload["severity"]
+            try:
+                sev_enum = Severity(str(payload["severity"]))
+            except ValueError as exc:
+                raise InvalidInputError("Invalid severity value", f"Allowed: {[s.value for s in Severity]}") from exc
+            inc["severity"] = sev_enum.value
             inc["severity_reason"] = str(payload.get("severity_reason") or "Updated by operator")
             self._append_event(incident_id, incident_id, "severity_changed", principal.email, inc["severity_reason"], {"severity": inc["severity"]})
 
         target_status_raw = payload.get("status")
         if target_status_raw:
             cur = IncidentStatus(inc["status"])
-            tgt = IncidentStatus(target_status_raw)
+            try:
+                tgt = IncidentStatus(str(target_status_raw))
+            except ValueError as exc:
+                raise InvalidInputError("Invalid incident status", f"Allowed: {[s.value for s in IncidentStatus]}") from exc
             assert_valid_transition(cur, tgt)
             if cur == IncidentStatus.RESOLVED and tgt == IncidentStatus.ATTRIBUTING:
                 inc["reopened_count"] += 1
@@ -500,6 +539,7 @@ class PlatformContainer:
             if rem_attempt.get("applied_value") == "0":
                 patch_plan["to_value"] = "0"
 
+        self._sync_runtime_controls()
         exec_mode = str(payload.get("execution_mode") or ("git_pr" if self.active_adapters["remediation"] == "git_pr" else "out_of_band"))
         ladder_actions = build_ordered_ladder_candidates(
             tuple(inc["correlation"].get("detected_failure_modes", ())),
@@ -575,9 +615,9 @@ class PlatformContainer:
         inc["updated_at"] = self.clock.now_utc().isoformat()
         self.audit_store.save_incident(inc)
 
-        self._append_event(incident_id, plan_id, "plan_proposed", principal.email, f"Proposed {chosen['ladder_level']} ({exec_mode})", {"status": inc["status"]})
+        self._append_event(plan_id, incident_id, "plan_proposed", principal.email, f"Proposed {chosen['ladder_level']} ({exec_mode})", {"status": inc["status"]})
         if req_appr:
-            self._append_event(incident_id, plan_id, "approval_requested", principal.email, safety_res.blocking_reason or "Human approval required")
+            self._append_event(plan_id, incident_id, "approval_requested", principal.email, safety_res.blocking_reason or "Human approval required")
 
         return {"incident": inc, "plan": plan_record}
 
@@ -588,6 +628,11 @@ class PlatformContainer:
         plan_id = payload["plan_id"]
         plan = self._get_plan_or_404(incident_id, plan_id)
         decision = payload["decision"]
+        if decision not in ("approve", "edit_and_approve", "reject", "escalate"):
+            raise InvalidInputError(
+                "Invalid approval decision",
+                "decision must be one of: approve, edit_and_approve, reject, escalate",
+            )
         rationale = str(payload.get("rationale") or "")
 
         cur_approval = plan["approval_state"]
@@ -596,8 +641,8 @@ class PlatformContainer:
             same_other = decision.upper() == cur_approval
             if same_approve or same_other:
                 self._append_event(
-                    incident_id,
                     plan_id,
+                    incident_id,
                     "approval_replayed",
                     principal.email,
                     f"Duplicate approval '{decision}' suppressed; original state {cur_approval} preserved",
@@ -608,6 +653,7 @@ class PlatformContainer:
 
         if decision in ("approve", "edit_and_approve"):
             if decision == "edit_and_approve" and payload.get("edited_actions"):
+                original_actions = list(plan.get("actions", []))
                 plan["actions"] = payload["edited_actions"]
                 plan["approval_state"] = "EDITED_APPROVED"
                 self.audit_store.add_correction(
@@ -617,14 +663,14 @@ class PlatformContainer:
                         "correction_type": "plan",
                         "service_id": inc["service_id"],
                         "signal_signature": f"plan:{inc['service_id']}",
-                        "original_json": {"actions": plan["actions"]},
+                        "original_json": {"actions": original_actions},
                         "corrected_json": {"actions": payload["edited_actions"]},
                         "rationale": rationale,
                         "actor": principal.email,
                         "actor_role": principal.role,
                     }
                 )
-                self._append_event(incident_id, plan_id, "correction_recorded", principal.email, f"Plan edited before approval: {rationale}")
+                self._append_event(plan_id, incident_id, "correction_recorded", principal.email, f"Plan edited before approval: {rationale}")
             else:
                 plan["approval_state"] = "APPROVED"
             plan["approved_by"] = principal.email
@@ -637,12 +683,12 @@ class PlatformContainer:
             plan["approval_state"] = "REJECTED"
             inc["status"] = IncidentStatus.NEEDS_REVIEW.value
             inc["decision_state"] = "REJECTED"
-            self._append_event(incident_id, plan_id, "action_refused", principal.email, f"Plan rejected: {rationale}")
+            self._append_event(plan_id, incident_id, "action_refused", principal.email, f"Plan rejected: {rationale}")
         elif decision == "escalate":
             plan["approval_state"] = "BLOCKED"
             inc["status"] = IncidentStatus.ESCALATED.value
             inc["decision_state"] = "ESCALATED"
-            self._append_event(incident_id, plan_id, "incident_escalated", principal.email, f"Escalated during approval: {rationale}")
+            self._append_event(plan_id, incident_id, "incident_escalated", principal.email, f"Escalated during approval: {rationale}")
 
         self.audit_store.save_plan(plan)
         inc["updated_at"] = self.clock.now_utc().isoformat()
@@ -656,6 +702,7 @@ class PlatformContainer:
         principal: Principal,
     ) -> tuple[int, dict[str, Any]]:
         """Executes steps 4-5 of §12 validation order (Steps 1-3 already checked before auth)."""
+        self._sync_runtime_controls()
         inc = self._get_incident_or_404(incident_id)
         plan = self._get_plan_or_404(incident_id, payload["plan_id"])
 
@@ -695,8 +742,8 @@ class PlatformContainer:
         )
         if not safety_res.allowed and safety_res.error is not None:
             self._append_event(
-                incident_id,
                 payload["action_id"],
+                incident_id,
                 "action_refused",
                 principal.email,
                 f"[{safety_res.blocking_guard}] {safety_res.blocking_reason}",
@@ -704,7 +751,7 @@ class PlatformContainer:
             )
             raise safety_res.error
 
-        # Execute Saga
+        # Execute Saga (or non-mutating Dry-Run preview)
         port = self._active_remediation_port()
         patch_params = dict(plan["patch_plan"])
         if plan["execution_mode"] == "git_pr":
@@ -712,13 +759,37 @@ class PlatformContainer:
         else:
             steps = [(payload["action"], patch_params)]
 
+        if bool(payload.get("dry_run", False)):
+            dry_steps = []
+            all_ok = True
+            for step_name, params in steps:
+                dry_out = port.dry_run(step_name, payload["target"], params)
+                all_ok = all_ok and bool(dry_out.get("ok", True))
+                dry_steps.append({"step": step_name, "target": payload["target"], "params": params, "dry_run": dry_out})
+            dry_saga = {
+                "succeeded": all_ok,
+                "dry_run": True,
+                "escalated": False,
+                "steps": dry_steps,
+                "compensations_executed": [],
+            }
+            self._append_event(
+                payload["action_id"],
+                incident_id,
+                "indicator_computed",
+                principal.email,
+                f"[DRY-RUN] Previewed {payload['action']} on {payload['target']} ({len(dry_steps)} step(s) validated; state unchanged)",
+                {"dry_run": True, "saga": dry_saga},
+            )
+            return 200, {"replayed": False, "dry_run": True, "incident": inc, "saga": dry_saga}
+
         saga_res = execute_remediation_saga(steps, payload["target"], port, payload["idempotency_key"])
         if saga_res["succeeded"]:
             inc["status"] = IncidentStatus.VERIFYING.value
             inc["processing_state"] = "EXECUTED"
             self._append_event(
-                incident_id,
                 payload["action_id"],
+                incident_id,
                 "action_executed",
                 principal.email,
                 f"Executed {payload['action']} on {payload['target']}",
@@ -728,8 +799,8 @@ class PlatformContainer:
             inc["status"] = IncidentStatus.ESCALATED.value
             inc["decision_state"] = "ESCALATED"
             self._append_event(
-                incident_id,
                 payload["action_id"],
+                incident_id,
                 "incident_escalated",
                 principal.email,
                 f"Remediation failed at {saga_res.get('failed_step')}: {saga_res.get('failure_reason')}",
@@ -818,6 +889,7 @@ class PlatformContainer:
         return {"incident": inc}
 
     def reasoning_status(self) -> dict[str, Any]:
+        self._sync_runtime_controls()
         return {
             "active_adapter": self.active_adapters.get("reasoning", "cascade"),
             "providers": probe_reasoning_providers(self.agent_raw),
@@ -899,7 +971,7 @@ class PlatformContainer:
         self.audit_store.save_trajectory_step(
             incident_id,
             TrajectoryStep(
-                step_index=len(self.audit_store.events) + 1,
+                step_index=self.audit_store.next_trajectory_step_index(incident_id),
                 agent_role=principal.role,
                 provider_used=str(analysis["provider_used"]),
                 input_digest=f"{ds_id}:{svc}:{mode}",
@@ -923,14 +995,35 @@ class PlatformContainer:
         return {"incident": inc, "analysis": analysis}
 
     def toggle_kill_switch(self, enabled: bool, principal: Principal) -> dict[str, Any]:
+        self._sync_runtime_controls()
         self.kill_switch = enabled
         new_level = AutonomyLevel.L0.value if enabled else self.default_autonomy.value
+        self.audit_store.save_runtime_controls(
+            self.kill_switch, self.default_autonomy.value, self.active_adapters, updated_by=principal.email
+        )
         for inc in self.audit_store.list_incidents():
             if inc["status"] not in (IncidentStatus.RESOLVED.value,):
                 inc["autonomy_level"] = new_level
                 self.audit_store.save_incident(inc)
         self._append_event("runtime-controls", "GLOBAL", "severity_changed", principal.email, f"Kill switch set to {enabled} (autonomy={new_level})")
         return {"kill_switch": self.kill_switch, "autonomy_level": new_level}
+
+    def swap_adapters(self, updates: dict[str, str], principal: Principal) -> dict[str, str]:
+        self._sync_runtime_controls()
+        for k, v in updates.items():
+            self.active_adapters[k] = v
+        self.audit_store.save_runtime_controls(
+            self.kill_switch, self.default_autonomy.value, self.active_adapters, updated_by=principal.email
+        )
+        self._append_event(
+            "runtime-controls",
+            "GLOBAL",
+            "indicator_computed",
+            principal.email,
+            f"Swapped active adapters: {updates}",
+            {"active_adapters": dict(self.active_adapters)},
+        )
+        return dict(self.active_adapters)
 
     def calibration_summary(self) -> dict[str, Any]:
         incs = self.audit_store.list_incidents()
@@ -940,6 +1033,7 @@ class PlatformContainer:
         return {"metrics": metrics, "corrections": corrs}
 
     def admin_telemetry(self) -> dict[str, Any]:
+        self._sync_runtime_controls()
         incs = self.audit_store.list_incidents()
         evs = self.audit_store.list_events()
         hbs = self.audit_store.list_worker_heartbeats()

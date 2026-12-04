@@ -142,9 +142,25 @@ def evaluate_platform_alerts(
         ev
         for ev in events
         if ev.get("event_type") == "action_refused"
-        and ("contention" in str(ev.get("note", "")).lower() or "self-heal" in str(ev.get("note", "")).lower())
-        and any(i.get("id") == ev.get("incident_id") and i.get("status") != "RESOLVED" for i in incidents)
+        and (
+            (ev.get("payload") or {}).get("guard") in ("self_heal_ownership", "sync_window")
+            or "contention" in str(ev.get("note", "")).lower()
+            or "self-heal" in str(ev.get("note", "")).lower()
+            or "flux kustomization" in str(ev.get("note", "")).lower()
+        )
+        and any(
+            i.get("id") in (ev.get("incident_id"), ev.get("entity_id")) and i.get("status") != "RESOLVED"
+            for i in incidents
+        )
     ]
+    contention_inc_ids = sorted(
+        {
+            str(i["id"])
+            for ev in contention_evs
+            for i in incidents
+            if i.get("id") in (ev.get("incident_id"), ev.get("entity_id")) and i.get("status") != "RESOLVED"
+        }
+    )
     alerts.append(
         {
             "alert_id": "ALT-GITOPS-CONTENTION",
@@ -153,7 +169,7 @@ def evaluate_platform_alerts(
             "condition_text": "Safety Chain refused direct out-of-band remediation against active self-heal controller",
             "observation_win": "Immediate on action_refused",
             "recovery_cond": "Remediated cleanly via Git PR or affected incident resolved",
-            "evidence_json": {"incident_ids": sorted({str(e["incident_id"]) for e in contention_evs})},
+            "evidence_json": {"incident_ids": contention_inc_ids},
         }
     )
 

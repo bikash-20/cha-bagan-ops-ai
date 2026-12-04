@@ -36,34 +36,55 @@ export interface DatasetSummary {
   transactions?: TransactionCounts | null;
 }
 
+export interface ExclusionCounterfactual {
+  rule_id: string;
+  enabled: boolean;
+  removed_count: number;
+  error_rate_without_rule: number;
+  burn_rate_without_rule: number;
+  explanation: string;
+}
+
+export interface BurnTierEvaluation {
+  tier: number;
+  threshold: number;
+  long_minutes: number;
+  short_minutes: number;
+  long_burn: number;
+  short_burn: number;
+  triggered: boolean;
+  action: string;
+}
+
+export interface MerchantBreach {
+  merchant: string;
+  total_last_2h: number;
+  errors_last_2h: number;
+  error_rate: number;
+}
+
 export interface SLISummary {
   dataset_id: string;
   service_id: string;
+  evaluation_path?: string;
   lookback_mode: string;
   budgeting_method: string;
   objective: number;
   raw_total: number;
   raw_errors: number;
+  raw_error_rate?: number;
   user_visible_total: number;
   user_visible_errors: number;
+  user_visible_error_rate: number;
+  sli_value?: number;
   canary_total?: number;
   canary_errors?: number;
   canary_error_rate?: number;
   shed_total?: number;
   shed_rate?: number;
-  exclusions_applied?: Record<
-    string,
-    {
-      rule_id: string;
-      enabled: boolean;
-      removed_count: number;
-      error_rate_without_rule: number;
-      burn_rate_without_rule: number;
-      explanation: string;
-    }
-  >;
+  retry_total?: number;
+  exclusions_applied?: Record<string, ExclusionCounterfactual>;
   internal_error_rate: number;
-  user_visible_error_rate: number;
   amplification_factor: number;
   load_amplification: number;
   burn_rate_5m_single: number;
@@ -72,37 +93,43 @@ export interface SLISummary {
   budget_consumed_ratio: number;
   budget_remaining_ratio: number;
   p99_latency_ms: number;
+  latency_sli_ok?: boolean;
+  latency_degraded_before_503?: boolean;
   active_tier: number | null;
   low_traffic_suppressed?: boolean;
-  merchant_breaches?: Record<string, unknown>;
-  tier_evaluations?: Array<{
-    tier: number;
-    threshold: number;
-    long_minutes: number;
-    short_minutes: number;
-    long_burn: number;
-    short_burn: number;
-    triggered: boolean;
-    action: string;
-  }>;
+  low_traffic_routes?: Array<{ route: string; code?: string; count: number; error: boolean }>;
+  scrape_gap_detected?: boolean;
+  scrape_gap_minutes?: number;
+  counter_resets_detected?: number;
+  merchant_breaches?: Record<string, MerchantBreach>;
+  tier_evaluations?: BurnTierEvaluation[];
 }
 
 export interface EvidenceItem {
   id: string;
-  kind: string;
+  signal_type?: "metric" | "log" | "trace" | "change" | string;
+  kind?: string;
   summary: string;
-  response_flags?: string | null;
-  reporter?: string | null;
+  query_hint?: string;
+  trace_id?: string | null;
+  attributes?: Record<string, unknown>;
 }
 
 export interface CorrelationReport {
+  joined_traces?: number;
+  orphan_client_spans?: string[];
+  broken_traceparent_spans?: string[];
+  dangling_parent_spans?: string[];
   detected_failure_modes: string[];
   evidence_items: EvidenceItem[];
   evidence_gaps: string[];
+  pipeline_faults_detected?: string[];
   response_flag_counts: Record<string, number>;
+  reporter_breakdown?: Record<string, number>;
   affected_upstreams: string[];
   affected_routes: string[];
   affected_pods: string[];
+  queries_executed?: Record<string, string>;
 }
 
 export interface AttributedCause {
@@ -115,6 +142,20 @@ export interface AttributedCause {
   ruled_out: string[];
   evidence_ids: string[];
   narrative: string;
+  evidence_gaps?: string[];
+}
+
+export interface AttributionCandidate {
+  change_id: string;
+  source: string;
+  object_label: string;
+  field_path: string;
+  previous_value: string | null;
+  current_value: string | null;
+  score: number;
+  supporting_signals: string[];
+  contradicting_signals: string[];
+  actor_details: string;
 }
 
 export interface ReasoningAttempt {
@@ -137,6 +178,7 @@ export interface ReasoningTrace {
   model_used: string;
   mode: string;
   blocked_by_guardrails: boolean;
+  escalated?: boolean;
   cascade_attempts: ReasoningAttempt[];
   structured_proposal: Record<string, unknown> | null;
   guardrail_checks: GuardrailCheck[];
@@ -172,7 +214,7 @@ export interface IncidentRecord {
   correlation: CorrelationReport;
   attributed_cause: AttributedCause | null;
   ruled_out: string[];
-  ranked_candidates?: Array<Record<string, unknown>>;
+  ranked_candidates?: AttributionCandidate[];
   sources_searched: string[];
   missing_evidence: string[];
   blast_radius: {
@@ -185,6 +227,8 @@ export interface IncidentRecord {
     user_visible_error_rate: number;
     retry_amplification_factor: number;
     load_amplification: number;
+    alert_storm_services_count?: number;
+    alert_storm_services?: string[];
   };
   prompt_injections: Array<{ source_id: string; signal: string; matched: string }>;
   reasoning_trace: ReasoningTrace | null;
@@ -199,6 +243,7 @@ export interface IncidentRecord {
   reopened_count: number;
   created_at: string;
   updated_at: string;
+  closed_at?: string;
 }
 
 export interface PlanRecord {
@@ -207,6 +252,7 @@ export interface PlanRecord {
   ladder_level: string;
   execution_mode: string;
   patch_plan: Record<string, unknown>;
+  actions?: Array<Record<string, unknown>>;
   chosen_action: Record<string, unknown>;
   idempotency_class: string;
   reversibility: string;
@@ -224,6 +270,8 @@ export interface PlanRecord {
   requires_approval: boolean;
   approval_state: string;
   approved_by: string | null;
+  approval_rationale?: string;
+  created_at?: string;
 }
 
 export interface AuditEvent {
@@ -235,4 +283,68 @@ export interface AuditEvent {
   timestamp: string;
   note: string;
   payload: Record<string, unknown>;
+}
+
+export interface ObservationBundle {
+  dataset_id: string;
+  origin: string;
+  origin_badge: string;
+  requests_total: number;
+  requests: Array<Record<string, unknown>>;
+  metrics: Array<{
+    id: string;
+    name: string;
+    type: string;
+    labels: Record<string, string>;
+    value_scalar: number | null;
+    points_count: number;
+    origin_badge: string;
+  }>;
+  logs: Array<{
+    id: string;
+    ts_utc: string;
+    service_id: string;
+    level: string;
+    message: string;
+    trace_id?: string | null;
+    response_flags?: string | null;
+    reporter?: string | null;
+    attributes?: Record<string, unknown>;
+  }>;
+  spans: Array<{
+    id: string;
+    trace_id: string;
+    span_id: string;
+    parent_span_id?: string | null;
+    service_id: string;
+    span_kind: string;
+    status_code: string;
+    duration_ms: number;
+    attributes?: Record<string, unknown>;
+  }>;
+  queries_executed: Record<string, string>;
+}
+
+export interface RevisionRecord {
+  id: string;
+  source: string;
+  occurred_at: string;
+  merged_at?: string | null;
+  synced_at?: string | null;
+  repository?: string | null;
+  path?: string | null;
+  object_kind?: string | null;
+  object_name?: string | null;
+  field_path?: string | null;
+  previous_value?: string | null;
+  current_value?: string | null;
+  commit_sha?: string | null;
+  author?: string | null;
+  merged_by?: string | null;
+  service_account?: string | null;
+  signed?: boolean | null;
+  squash?: boolean | null;
+  message: string;
+  is_emergency: boolean;
+  change_record_id?: string | null;
 }

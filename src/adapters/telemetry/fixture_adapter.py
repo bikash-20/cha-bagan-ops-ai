@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,8 +33,10 @@ class FixtureTelemetryRepository:
 
     def __init__(self, fixtures_dir: Path) -> None:
         self._fixtures_dir = fixtures_dir
+        self._lock = threading.RLock()
         self._datasets: dict[str, dict[str, Any]] = {}
         self._requests: dict[str, dict[str, RequestObservation]] = {}
+        self._requests_by_svc: dict[tuple[str, str], list[RequestObservation]] = {}
         self._metrics: dict[str, dict[str, MetricSeries]] = {}
         self._logs: dict[str, dict[str, LogLine]] = {}
         self._spans: dict[str, dict[str, TraceSpan]] = {}
@@ -55,8 +58,46 @@ class FixtureTelemetryRepository:
                         return self.load_scenario(scen, reading_mode=mode, dataset_id=dataset_id)
                 elif len(tail) == 1:
                     return self.load_scenario(tail, dataset_id=dataset_id)
+            if dataset_id.startswith("sim-"):
+                return self._rehydrate_sim_dataset(dataset_id)
         except FileNotFoundError:
             return None
+        return None
+
+    def _rehydrate_sim_dataset(self, dataset_id: str) -> dict[str, Any] | None:
+        """Deterministically reconstruct synthetic fault-injection dataset across HA replicas."""
+        if "--" in dataset_id:
+            parts = dataset_id.removeprefix("sim-").split("--")
+            if len(parts) == 5:
+                svc, ftype, dur_s, rps_s, ts_s = parts
+                try:
+                    dur = max(1, int(dur_s.removesuffix("m")))
+                    rps = max(1, int(rps_s.removesuffix("rps")))
+                    ts_epoch = int(ts_s)
+                    return self.inject_fault(
+                        service_id=svc,
+                        fault_type=ftype,
+                        duration_minutes=dur,
+                        rps=rps,
+                        dataset_id=dataset_id,
+                        end_timestamp=ts_epoch,
+                    )
+                except ValueError:
+                    return None
+        # Fallback for legacy sim-{service_id}-{fault_type}-{ts}
+        known_faults = ("100_percent_failure", "increased_latency", "service_unavailable", "tx_failure")
+        body = dataset_id.removeprefix("sim-")
+        for ftype in known_faults:
+            marker = f"-{ftype}-"
+            if marker in body:
+                svc, ts_s = body.split(marker, 1)
+                if svc and ts_s.isdigit():
+                    return self.inject_fault(
+                        service_id=svc,
+                        fault_type=ftype,
+                        dataset_id=dataset_id,
+                        end_timestamp=int(ts_s),
+                    )
         return None
 
     def list_datasets(self) -> list[dict[str, Any]]:
@@ -87,54 +128,59 @@ class FixtureTelemetryRepository:
         if not path.exists():
             raise FileNotFoundError(f"Fixture not found: {path}")
 
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        origin = TelemetryOrigin.FIXTURE
+        with self._lock:
+            existing_meta = self._datasets.get(ds_id)
+            if existing_meta is not None:
+                return existing_meta
 
-        req_map = self._requests.setdefault(ds_id, {})
-        met_map = self._metrics.setdefault(ds_id, {})
-        log_map = self._logs.setdefault(ds_id, {})
-        spn_map = self._spans.setdefault(ds_id, {})
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            origin = TelemetryOrigin.FIXTURE
 
-        if "request_observations" in doc:
-            for k, r in parse_compact_requests(doc, origin=origin):
-                req_map.setdefault(k, r)
-            for k, m in parse_part1_metrics(doc, origin=origin):
-                met_map.setdefault(k, m)
-            l_items, s_items = parse_part1_logs_and_spans(doc)
-            for k, lg in l_items:
-                log_map.setdefault(k, lg)
-            for k, sp in s_items:
-                spn_map.setdefault(k, sp)
-        else:
-            for k, m in parse_part2_counters(doc, origin=origin):
-                met_map.setdefault(k, m)
-            l_items, s_items = parse_otlp_payload(doc["otlp"]["traces"], doc["otlp"]["logs"])
-            for k, lg in l_items:
-                log_map.setdefault(k, lg)
-            for k, sp in s_items:
-                spn_map.setdefault(k, sp)
+            req_map = self._requests.setdefault(ds_id, {})
+            met_map = self._metrics.setdefault(ds_id, {})
+            log_map = self._logs.setdefault(ds_id, {})
+            spn_map = self._spans.setdefault(ds_id, {})
 
-        self._changes[ds_id] = parse_change_events(doc)
-        meta = {
-            "dataset_id": ds_id,
-            "title": doc.get("title", scenario),
-            "scenario_code": variant or scenario.upper(),
-            "source_kind": source_kind,
-            "reading_mode": reading_mode,
-            "origin": origin,
-            "origin_badge": origin.ui_badge,
-            "window": doc["window"],
-            "context": doc.get("context", {}),
-            "counts": {
-                "requests": len(req_map),
-                "metrics": len(met_map),
-                "logs": len(log_map),
-                "spans": len(spn_map),
-                "changes": len(self._changes[ds_id]),
-            },
-        }
-        self._datasets[ds_id] = meta
-        return meta
+            if "request_observations" in doc:
+                for k, r in parse_compact_requests(doc, origin=origin):
+                    req_map.setdefault(k, r)
+                for k, m in parse_part1_metrics(doc, origin=origin):
+                    met_map.setdefault(k, m)
+                l_items, s_items = parse_part1_logs_and_spans(doc)
+                for k, lg in l_items:
+                    log_map.setdefault(k, lg)
+                for k, sp in s_items:
+                    spn_map.setdefault(k, sp)
+            else:
+                for k, m in parse_part2_counters(doc, origin=origin):
+                    met_map.setdefault(k, m)
+                l_items, s_items = parse_otlp_payload(doc["otlp"]["traces"], doc["otlp"]["logs"])
+                for k, lg in l_items:
+                    log_map.setdefault(k, lg)
+                for k, sp in s_items:
+                    spn_map.setdefault(k, sp)
+
+            self._changes[ds_id] = parse_change_events(doc)
+            meta = {
+                "dataset_id": ds_id,
+                "title": doc.get("title", scenario),
+                "scenario_code": variant or scenario.upper(),
+                "source_kind": source_kind,
+                "reading_mode": reading_mode,
+                "origin": origin,
+                "origin_badge": origin.ui_badge,
+                "window": doc["window"],
+                "context": doc.get("context", {}),
+                "counts": {
+                    "requests": len(req_map),
+                    "metrics": len(met_map),
+                    "logs": len(log_map),
+                    "spans": len(spn_map),
+                    "changes": len(self._changes[ds_id]),
+                },
+            }
+            self._datasets[ds_id] = meta
+            return meta
 
     def inject_fault(
         self,
@@ -144,10 +190,12 @@ class FixtureTelemetryRepository:
         duration_minutes: int = 5,
         rps: int = 10,
         dataset_id: str | None = None,
+        end_timestamp: int | None = None,
     ) -> dict[str, Any]:
         """Inject a controlled [SIMULATED] fault dataset separate from [MEASURED] production data."""
-        ds_id = dataset_id or f"sim-{service_id}-{fault_type}-{int(datetime.now(UTC).timestamp())}"
-        end_ts = datetime.now(UTC)
+        ts_epoch = end_timestamp if end_timestamp is not None else int(datetime.now(UTC).timestamp())
+        ds_id = dataset_id or f"sim-{service_id}--{fault_type}--{duration_minutes}m--{rps}rps--{ts_epoch}"
+        end_ts = datetime.fromtimestamp(ts_epoch, tz=UTC)
         start_ts = end_ts - timedelta(minutes=duration_minutes)
         total = duration_minutes * 60 * rps
         rng = random.Random(ds_id)
@@ -267,7 +315,15 @@ class FixtureTelemetryRepository:
 
     def list_requests(self, dataset_id: str, service_id: str) -> list[RequestObservation]:
         self.get_dataset_meta(dataset_id)
-        return [r for r in self._requests.get(dataset_id, {}).values() if r.service_id == service_id]
+        cache_key = (dataset_id, service_id)
+        with self._lock:
+            cached = self._requests_by_svc.get(cache_key)
+            if cached is not None:
+                return cached
+            built = [r for r in self._requests.get(dataset_id, {}).values() if r.service_id == service_id]
+            if dataset_id in self._datasets:
+                self._requests_by_svc[cache_key] = built
+            return built
 
     def list_metrics(self, dataset_id: str, service_id: str | None = None) -> list[MetricSeries]:
         self.get_dataset_meta(dataset_id)

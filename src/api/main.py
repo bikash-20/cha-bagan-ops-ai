@@ -177,6 +177,7 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
 
     @app.get("/ready")
     def ready() -> dict[str, Any]:
+        ctr._sync_runtime_controls()
         probes = probe_otel_stack(ctr.prom_url, ctr.loki_url, ctr.tempo_url, ctr.otel_url)
         degraded = [k for k, v in probes.items() if not v.get("reachable")]
         return {
@@ -428,6 +429,11 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         require_roles(principal, ("SRE_ONCALL", "PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "patch_incident")
         return ctr.patch_incident(incident_id, req.model_dump(exclude_none=True), principal)
 
+    @app.get("/api/v1/incidents/{incident_id}/plans")
+    def list_incident_plans(incident_id: str) -> dict[str, Any]:
+        ctr._get_incident_or_404(incident_id)
+        return {"incident_id": incident_id, "plans": ctr.audit_store.list_plans_for_incident(incident_id)}
+
     @app.post("/api/v1/incidents/{incident_id}/plans")
     def create_plan(
         incident_id: str,
@@ -461,11 +467,19 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
 
         # §12 Step 3: Idempotency check BEFORE authorization & state preconditions
         existing = ctr.audit_store.get_idempotency(req.idempotency_key)
-        if existing is not None and existing.get("incident_id") == incident_id:
+        if existing is not None:
+            if existing.get("incident_id") != incident_id:
+                raise DomainError(
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    f"Idempotency key '{req.idempotency_key}' is already bound to incident '{existing.get('incident_id')}'",
+                    "Use a distinct idempotency_key per action.",
+                    status_hint=409,
+                )
             existing["replay_count"] = int(existing.get("replay_count", 0)) + 1
+            ctr.audit_store.save_idempotency(existing)
             ctr._append_event(
-                incident_id,
                 req.action_id,
+                incident_id,
                 "action_replayed",
                 "idempotency-guard",
                 f"Duplicate idempotency_key '{req.idempotency_key}' suppressed; original outcome returned",
@@ -497,7 +511,7 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         principal = _auth_principal(authorization)
-        require_roles(principal, ("SRE_ONCALL", "PLATFORM_ENGINEER"), "close_incident")
+        require_roles(principal, ("SRE_ONCALL", "PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "close_incident")
         return ctr.close_incident(incident_id, req.model_dump(), principal)
 
     # --- Controls ---
@@ -521,9 +535,7 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         principal = _auth_principal(authorization)
         require_roles(principal, ("PLATFORM_ENGINEER", "PLATFORM_ADMIN"), "swap_adapters")
-        for k, v in req.model_dump(exclude_none=True).items():
-            ctr.active_adapters[k] = v
-        return {"active_adapters": ctr.active_adapters}
+        return {"active_adapters": ctr.swap_adapters(req.model_dump(exclude_none=True), principal)}
 
     return app
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -60,16 +61,27 @@ def _build_system_prompt(allowed_tools: tuple[str, ...]) -> str:
     )
 
 
-def probe_reasoning_providers(agent_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Check reachability/configuration of Ollama -> OpenRouter -> Grok -> Rules without leaking secrets."""
+_REASONING_PROBE_LOCK = threading.Lock()
+_REASONING_PROBE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def probe_reasoning_providers(agent_cfg: dict[str, Any] | None = None, ttl_seconds: float = 5.0) -> dict[str, Any]:
+    """Check reachability/configuration of Ollama -> OpenRouter -> Grok -> Rules with TTL cache."""
     cfg = (agent_cfg or {}).get("reasoning", {})
     ollama_ep = os.getenv("OLLAMA_ENDPOINT", cfg.get("ollama", {}).get("endpoint", "http://localhost:11434")).rstrip("/")
     ollama_model = os.getenv("OLLAMA_MODEL", cfg.get("ollama", {}).get("model", "llama3.2:3b"))
+    cache_key = (ollama_ep, ollama_model)
+    now = time.monotonic()
+    with _REASONING_PROBE_LOCK:
+        cached = _REASONING_PROBE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < ttl_seconds:
+            return cached[1]
+
     ollama_ok = False
     ollama_models: list[str] = []
     ollama_err: str | None = None
     try:
-        resp = httpx.get(f"{ollama_ep}/api/tags", timeout=1.5)
+        resp = httpx.get(f"{ollama_ep}/api/tags", timeout=0.6)
         if resp.status_code == 200:
             data = resp.json()
             ollama_models = [str(m.get("name", "")) for m in data.get("models", [])]
@@ -81,7 +93,7 @@ def probe_reasoning_providers(agent_cfg: dict[str, Any] | None = None) -> dict[s
 
     openrouter_key = _configured_key("OPENROUTER_API_KEY")
     grok_key = _configured_key("XAI_API_KEY")
-    return {
+    result = {
         "cascade_order": cfg.get("cascade_order", ["ollama", "openrouter", "grok", "rules"]),
         "ollama": {
             "endpoint": ollama_ep,
@@ -100,6 +112,9 @@ def probe_reasoning_providers(agent_cfg: dict[str, Any] | None = None) -> dict[s
         },
         "rules": {"reachable": True, "model": "deterministic-rules-v1"},
     }
+    with _REASONING_PROBE_LOCK:
+        _REASONING_PROBE_CACHE[cache_key] = (time.monotonic(), result)
+    return result
 
 
 class OllamaReasoningAdapter:

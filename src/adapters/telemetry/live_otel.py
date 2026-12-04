@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -167,15 +169,27 @@ class TempoTraceAdapter:
             return []
 
 
+_OTEL_PROBE_LOCK = threading.Lock()
+_OTEL_PROBE_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
 def probe_otel_stack(
     prom_url: str,
     loki_url: str,
     tempo_url: str,
     collector_health_url: str = "http://localhost:4318",
+    ttl_seconds: float = 5.0,
 ) -> dict[str, Any]:
-    """Non-blocking readiness probe for live stack services (R7, R13)."""
+    """Non-blocking TTL-cached readiness probe for live stack services (R7, R13)."""
+    cache_key = (prom_url, loki_url, tempo_url, collector_health_url)
+    now = time.monotonic()
+    with _OTEL_PROBE_LOCK:
+        cached = _OTEL_PROBE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < ttl_seconds:
+            return cached[1]
+
     statuses: dict[str, dict[str, Any]] = {}
-    with httpx.Client(timeout=1.5) as client:
+    with httpx.Client(timeout=0.5) as client:
         for name, url in (
             ("prometheus", f"{prom_url.rstrip('/')}/-/ready"),
             ("loki", f"{loki_url.rstrip('/')}/ready"),
@@ -187,4 +201,7 @@ def probe_otel_stack(
                 statuses[name] = {"reachable": r.status_code < 500, "status_code": r.status_code}
             except Exception as exc:  # noqa: BLE001
                 statuses[name] = {"reachable": False, "error": str(exc)}
+
+    with _OTEL_PROBE_LOCK:
+        _OTEL_PROBE_CACHE[cache_key] = (time.monotonic(), statuses)
     return statuses
