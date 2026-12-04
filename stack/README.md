@@ -14,7 +14,7 @@ python tools/replay_otlp.py I --shift-to-now      # traces + logs for scenario I
 | Prometheus | http://localhost:9090 | remote-write receiver enabled; scrapes the Collector |
 | Loki | http://localhost:3100 | receives OTLP logs at `/otlp` |
 | Tempo | http://localhost:3200 | TraceQL search, e.g. `{status=error}` |
-| Grafana | http://localhost:3000 | anonymous admin, local use only; data sources pre-provisioned |
+| Grafana | http://localhost:3001 | anonymous admin, local use only; data sources pre-provisioned |
 
 **72-hour counters into Prometheus** (backfill, so the long burn-rate windows have data):
 

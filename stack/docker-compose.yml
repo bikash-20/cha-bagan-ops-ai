@@ -1,10 +1,11 @@
 # CHA-BAGAN OPS AI Part II reference stack (all free and open source).
 # Start:  docker compose -f stack/docker-compose.yml up -d
 # Then:   python tools/replay_otlp.py I        (sends scenario I traces and logs to the Collector)
-# Grafana: http://localhost:3000 (anonymous admin, local use only)
+# Grafana: http://localhost:3001 (anonymous admin, local use only)
 services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.111.0
+    restart: unless-stopped
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes: ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
     ports: ["4317:4317", "4318:4318", "8889:8889"]
@@ -12,6 +13,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v2.54.1
+    restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -22,22 +24,25 @@ services:
 
   loki:
     image: grafana/loki:3.2.0
+    restart: unless-stopped
     command: ["-config.file=/etc/loki/local-config.yaml"]
     ports: ["3100:3100"]
 
   tempo:
     image: grafana/tempo:2.6.0
+    restart: unless-stopped
     command: ["-config.file=/etc/tempo.yaml"]
     volumes: ["./tempo.yaml:/etc/tempo.yaml:ro"]
     ports: ["3200:3200"]
 
   grafana:
     image: grafana/grafana:11.2.2
+    restart: unless-stopped
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
     volumes: ["./grafana/provisioning:/etc/grafana/provisioning:ro"]
-    ports: ["3000:3000"]
+    ports: ["${GRAFANA_HOST_PORT:-3001}:3000"]
     depends_on: [prometheus, loki, tempo]
 
 volumes:

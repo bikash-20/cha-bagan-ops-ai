@@ -21,7 +21,7 @@ cd web && npm ci && cd ..
 ./scripts/start-local.sh
 ```
 
-Open `http://localhost:3000`. The API listens on `http://localhost:8001`. The launcher starts the web UI only after frontend dependencies have been installed. For a containerized setup, use the commands in [README.md](README.md).
+Open `http://localhost:3000`. The API listens on `http://localhost:8001`. The launcher starts the web UI only after frontend dependencies have been installed. For the all-services Docker setup and interactive FastAPI docs, follow [README.md](README.md) and [SWAGGER.md](SWAGGER.md).
 
 > **Before starting:** `start-local.sh` stops processes listening on ports `8001`, `8002`, and `3000`, and stops processes matching `python -m worker.main`. Check that those ports/processes are not being used by another project.
 
