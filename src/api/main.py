@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import time
 from dataclasses import asdict
@@ -9,7 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from adapters.telemetry.live_otel import probe_otel_stack
@@ -377,6 +379,50 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         if format == "markdown":
             return PlainTextResponse(bundle["markdown"], media_type="text/markdown; charset=utf-8")
         return bundle
+
+    @app.get("/api/v1/incidents/{incident_id}/timeline-series")
+    def get_incident_timeline_series(incident_id: str) -> dict[str, Any]:
+        return ctr.incident_timeline_series(incident_id)
+
+    @app.get("/api/v1/events/stream")
+    async def stream_platform_events(request: Request, once: bool = Query(default=False)) -> StreamingResponse:
+        async def _event_gen() -> Any:
+            last_sig = ""
+            ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                ctr._sync_runtime_controls()
+                incs = ctr.audit_store.list_incidents()
+                evs = ctr.audit_store.list_events()
+                latest_ev_id = evs[-1]["event_id"] if evs else "none"
+                latest_inc_upd = incs[-1]["updated_at"] if incs else "none"
+                sig = f"{len(incs)}:{len(evs)}:{latest_ev_id}:{latest_inc_upd}:{ctr.kill_switch}"
+                if sig != last_sig or once:
+                    last_sig = sig
+                    payload = json.dumps(
+                        {
+                            "incident_count": len(incs),
+                            "event_count": len(evs),
+                            "latest_event_id": latest_ev_id,
+                            "kill_switch": ctr.kill_switch,
+                            "instance_id": INSTANCE_ID,
+                        }
+                    )
+                    yield f"event: platform_sync\ndata: {payload}\n\n"
+                    if once:
+                        break
+                else:
+                    ticks += 1
+                    if ticks % 5 == 0:
+                        yield ": keepalive\n\n"
+                await asyncio.sleep(1.5)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # --- Incident Lifecycle (§11 + Exact §12 Validation Order) ---
     @app.post("/api/v1/incidents/evaluate")

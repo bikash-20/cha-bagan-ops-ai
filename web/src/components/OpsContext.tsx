@@ -129,6 +129,7 @@ interface OpsContextValue {
   activeAdapters: Record<string, string>;
   reasoningStatus: ReasoningStatus | null;
   instanceId: string;
+  sseConnected: boolean;
   degradedDeps: string[];
   backendReachable: boolean;
   isOffline: boolean;
@@ -172,6 +173,7 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
   const [activeAdapters, setActiveAdapters] = useState<Record<string, string>>({});
   const [reasoningStatus, setReasoningStatus] = useState<ReasoningStatus | null>(null);
   const [instanceId, setInstanceId] = useState<string>("api-local");
+  const [sseConnected, setSseConnected] = useState(false);
   const [degradedDeps, setDegradedDeps] = useState<string[]>([]);
   const [backendReachable, setBackendReachable] = useState(true);
   const [browserOffline, setBrowserOffline] = useState<boolean>(() =>
@@ -493,10 +495,24 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         void refreshAll();
       }
-    }, 3500);
+    }, 5000);
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      es = new EventSource("/api/v1/events/stream");
+      es.addEventListener("platform_sync", () => {
+        setSseConnected(true);
+        void refreshAll();
+      });
+      es.onerror = () => {
+        setSseConnected(false);
+      };
+    }
+
     return () => {
       active = false;
       clearInterval(timer);
+      es?.close();
     };
   }, [refreshAll, switchPersona]);
 
@@ -516,6 +532,7 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
         activeAdapters,
         reasoningStatus,
         instanceId,
+        sseConnected,
         degradedDeps,
         backendReachable,
         isOffline,

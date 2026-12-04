@@ -1075,3 +1075,159 @@ class PlatformContainer:
         plans = self.audit_store.list_plans_for_incident(incident_id)
         cal = self.calibration_summary()["metrics"]
         return render_pir_bundle(inc, evs, plans, cal)
+
+    def incident_timeline_series(self, incident_id: str, buckets: int = 30) -> dict[str, Any]:
+        """Build time-series buckets (error split, latency, scrape gaps, resets) + causal change markers."""
+        inc = self._get_incident_or_404(incident_id)
+        ds_id = str(inc["dataset_id"])
+        svc = str(inc["service_id"])
+        meta = self.fixture_repo.get_dataset_meta(ds_id)
+        use_live = meta is None
+        m_port, _, _, _ = self._ports_for_source("live" if use_live else "fixture")
+
+        reqs = m_port.list_requests(ds_id, svc)
+        mets = m_port.list_metrics(ds_id, svc)
+        changes = self.fixture_repo.list_changes(ds_id) if not use_live else []
+
+        points: list[dict[str, Any]] = []
+        resolution = "10s"
+
+        if reqs:
+            min_ts = min(r.ts_utc for r in reqs)
+            max_ts = max(r.ts_utc for r in reqs)
+            span_s = max((max_ts - min_ts).total_seconds() + 1.0, float(buckets))
+            step_s = span_s / buckets
+            resolution = f"{max(1, round(step_s))}s"
+
+            grouped: list[list[Any]] = [[] for _ in range(buckets)]
+            for r in reqs:
+                idx = min(buckets - 1, max(0, int((r.ts_utc - min_ts).total_seconds() / step_s)))
+                grouped[idx].append(r)
+
+            for b_idx, b_reqs in enumerate(grouped):
+                b_ts = min_ts.timestamp() + b_idx * step_s
+                ts_iso = datetime.fromtimestamp(b_ts, tz=UTC).isoformat()
+                raw_tot = len(b_reqs)
+                raw_err = sum(1 for r in b_reqs if r.outcome == "error")
+                uv_reqs = [r for r in b_reqs if not r.is_canary and not r.mesh_rejected and r.attempt_number <= 1]
+                uv_tot = len(uv_reqs)
+                uv_err = sum(1 for r in uv_reqs if r.outcome == "error")
+                lats = sorted(r.latency_ms for r in (uv_reqs or b_reqs))
+                p99 = float(lats[min(len(lats) - 1, int(0.99 * len(lats)))]) if lats else 0.0
+                points.append(
+                    {
+                        "ts": ts_iso,
+                        "label": datetime.fromtimestamp(b_ts + 6 * 3600, tz=UTC).strftime("%H:%M:%S"),
+                        "raw_error_rate": round(raw_err / max(raw_tot, 1), 4),
+                        "user_visible_error_rate": round(uv_err / max(uv_tot, 1), 4),
+                        "p99_latency_ms": round(p99, 1),
+                        "requests": raw_tot,
+                        "scrape_gap": False,
+                        "counter_reset": False,
+                    }
+                )
+        else:
+            resolution = "1m (last 60m of 72h)"
+            series_mets = [m for m in mets if m.series_points and m.metric_type != "gauge"]
+            n_pts = max((len(m.series_points) for m in series_mets), default=0)
+            tail_len = min(60, n_pts)
+            if tail_len > 0:
+                start_i = n_pts - tail_len
+                ref_pts = series_mets[0].series_points
+                ok_d = [0.0] * tail_len
+                err_d = [0.0] * tail_len
+                gaps = [False] * tail_len
+                resets = [False] * tail_len
+                le300_d = [0.0] * tail_len
+                cnt_d = [0.0] * tail_len
+
+                for m in series_mets:
+                    pts = m.series_points
+                    if len(pts) < n_pts:
+                        continue
+                    labels = m.labels
+                    if m.name == "istio_requests_total" and "pod" in labels:
+                        continue
+                    if m.name == "istio_requests_total" and labels.get("route") == "/v1/payments/payout":
+                        continue
+
+                    prev_val = pts[start_i - 1][1] if start_i > 0 else None
+                    for local_i in range(tail_len):
+                        _, cur_val = pts[start_i + local_i]
+                        if cur_val is None:
+                            gaps[local_i] = True
+                            continue
+                        if prev_val is None:
+                            delta = 0.0
+                        elif cur_val < prev_val:
+                            resets[local_i] = True
+                            delta = float(cur_val)
+                        else:
+                            delta = float(cur_val - prev_val)
+                        prev_val = cur_val
+
+                        if (
+                            m.name == "istio_requests_total"
+                            and labels.get("destination_service") == svc
+                            and labels.get("reporter") == "destination"
+                            and labels.get("response_code") == "200"
+                        ):
+                            ok_d[local_i] += delta
+                        elif m.name == "istio_requests_total" and (
+                            (labels.get("source_workload") == svc and str(labels.get("response_code", "")).startswith("5"))
+                            or (labels.get("destination_service") == svc and labels.get("response_code") == "500")
+                        ):
+                            err_d[local_i] += delta
+                        elif m.name == "istio_request_duration_milliseconds_bucket" and labels.get("le") == "300":
+                            le300_d[local_i] += delta
+                        elif m.name == "istio_request_duration_milliseconds_count":
+                            cnt_d[local_i] += delta
+
+                for local_i in range(tail_len):
+                    ts_dt = ref_pts[start_i + local_i][0]
+                    tot = ok_d[local_i] + err_d[local_i]
+                    err_r = err_d[local_i] / max(tot, 1.0)
+                    slow_share = 1.0 - (le300_d[local_i] / cnt_d[local_i]) if cnt_d[local_i] > 0 else 0.0
+                    est_p99 = round(55.0 + max(0.0, slow_share) * 850.0, 1)
+                    points.append(
+                        {
+                            "ts": ts_dt.isoformat(),
+                            "label": (ts_dt.astimezone(UTC)).strftime("%H:%M"),
+                            "raw_error_rate": round(err_r, 4),
+                            "user_visible_error_rate": round(err_r, 4),
+                            "p99_latency_ms": est_p99,
+                            "requests": round(tot),
+                            "scrape_gap": gaps[local_i],
+                            "counter_reset": resets[local_i],
+                        }
+                    )
+
+        attributed_id = (inc.get("attributed_cause") or {}).get("change_event_id")
+        markers = [
+            {
+                "id": c.commit_sha or c.id,
+                "source": c.source,
+                "object_label": f"{c.object_kind or c.source}/{c.object_name or 'config'}",
+                "field_path": c.field_path,
+                "occurred_at": c.occurred_at.isoformat(),
+                "synced_at": c.synced_at.isoformat() if c.synced_at else None,
+                "is_emergency": bool(c.is_emergency or c.change_record_id),
+                "is_attributed_cause": (c.commit_sha or c.id) == attributed_id,
+                "summary": f"{c.previous_value or '?'} -> {c.current_value or '?'}" if c.field_path else c.message[:60],
+            }
+            for c in changes
+        ]
+        sli_sum = inc.get("sli_summary") or {}
+        return {
+            "incident_id": incident_id,
+            "dataset_id": ds_id,
+            "origin_badge": inc["origin_badge"],
+            "resolution": resolution,
+            "points": points,
+            "change_markers": markers,
+            "series_diagnostics": {
+                "scrape_gap_detected": bool(sli_sum.get("scrape_gap_detected", False)),
+                "scrape_gap_minutes": int(sli_sum.get("scrape_gap_minutes", 0)),
+                "counter_resets_detected": int(sli_sum.get("counter_resets_detected", 0)),
+            },
+        }

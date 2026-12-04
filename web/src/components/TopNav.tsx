@@ -36,6 +36,7 @@ export function TopNav() {
     killSwitch,
     reasoningStatus,
     instanceId,
+    sseConnected,
     degradedDeps,
     backendReachable,
     isOffline,
@@ -168,7 +169,10 @@ export function TopNav() {
                 }`}
                 aria-hidden="true"
               />
-              <span className="text-slate-700 dark:text-slate-300">{instanceId}</span>
+              <span className="text-slate-700 dark:text-slate-300">
+                {instanceId}
+                {sseConnected ? " · SSE" : ""}
+              </span>
               <span className="text-slate-300 dark:text-slate-700">|</span>
               <Cpu className="h-3 w-3 text-slate-500 dark:text-slate-400" aria-hidden="true" />
               <span

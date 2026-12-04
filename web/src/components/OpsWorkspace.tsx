@@ -8,6 +8,7 @@ import type { IncidentRecord } from "@/lib/types";
 import { ProvenanceBadge, SeverityBadge, StatusBadge } from "@/components/ProvenanceBadge";
 import { IncidentLifecycleStepper } from "@/components/IncidentLifecycleStepper";
 import { ServiceMeshTopology } from "@/components/ServiceMeshTopology";
+import { SliTimelineChart } from "@/components/SliTimelineChart";
 import { SliMetricsPanel } from "@/components/SliMetricsPanel";
 import { EvidenceExplorerPanel } from "@/components/EvidenceExplorerPanel";
 import { ReasoningAndAttributionPanel } from "@/components/ReasoningAndAttributionPanel";
@@ -464,9 +465,17 @@ export function OpsWorkspace() {
                 </div>
               </div>
 
-              <IncidentLifecycleStepper incident={activeIncident} />
+              <IncidentLifecycleStepper
+                incident={activeIncident}
+                onUpdated={async (updated) => {
+                  setFetchedIncident(updated);
+                  await refreshAll();
+                }}
+              />
 
               <ServiceMeshTopology incident={activeIncident} />
+
+              <SliTimelineChart key={`ts-${activeIncident.id}`} incident={activeIncident} />
 
               <div id="section-sli" className="scroll-mt-20">
                 <SliMetricsPanel

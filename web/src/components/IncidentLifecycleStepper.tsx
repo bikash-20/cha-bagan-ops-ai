@@ -1,8 +1,10 @@
 "use client";
 
-import React from "react";
-import { AlertTriangle, ArrowDownRight, Check, Compass } from "lucide-react";
-import type { IncidentRecord } from "@/lib/types";
+import React, { useState } from "react";
+import { AlertTriangle, ArrowDownRight, Check, Compass, Loader2, Play } from "lucide-react";
+import { apiFetch, ApiError } from "@/lib/api";
+import type { IncidentRecord, PlanRecord } from "@/lib/types";
+import { useOps } from "@/components/OpsContext";
 
 const STAGES = [
   { key: "collect", step: 1, label: "Collect", sub: "OTLP / ACL", targetId: "section-sli" },
@@ -123,9 +125,106 @@ function resolveStageProgress(inc: IncidentRecord): {
   };
 }
 
-export function IncidentLifecycleStepper({ incident }: { incident: IncidentRecord }) {
+export function IncidentLifecycleStepper({
+  incident,
+  onUpdated,
+}: {
+  incident: IncidentRecord;
+  onUpdated?: (updated: IncidentRecord) => Promise<void>;
+}) {
+  const { token, setBanner } = useOps();
+  const [advancing, setAdvancing] = useState(false);
   const { activeIdx, attention, guideTitle, guideDetail, jumpHref, jumpLabel } =
     resolveStageProgress(incident);
+
+  const quickCtaLabel = (() => {
+    const s = incident.status;
+    if (s === "ATTRIBUTED") return "1-Click: Propose GitOps PR Plan";
+    if (s === "AWAITING_APPROVAL" && incident.latest_plan_id) return "1-Click: Human Approve Plan";
+    if (s === "EXECUTING" && incident.latest_plan_id) return "1-Click: Execute PR Saga";
+    if (s === "VERIFYING" && !incident.recovery_verified) return "1-Click: Verify Split Recovery";
+    if (s === "VERIFYING" && incident.recovery_verified) return "1-Click: Close Incident";
+    return null;
+  })();
+
+  async function runGuidedL1Step() {
+    setAdvancing(true);
+    try {
+      const s = incident.status;
+      if (s === "ATTRIBUTED") {
+        const res = await apiFetch<{ incident: IncidentRecord; plan: PlanRecord }>(
+          `/api/v1/incidents/${incident.id}/plans`,
+          { method: "POST", token, body: JSON.stringify({ execution_mode: "git_pr" }) },
+        );
+        await onUpdated?.(res.incident);
+        setBanner("info", `Guided Step: Proposed ${res.plan.id} (git_pr) → awaiting human approval`);
+      } else if (s === "AWAITING_APPROVAL" && incident.latest_plan_id) {
+        const res = await apiFetch<{ incident: IncidentRecord }>(
+          `/api/v1/incidents/${incident.id}/approvals`,
+          {
+            method: "POST",
+            token,
+            body: JSON.stringify({
+              plan_id: incident.latest_plan_id,
+              decision: "approve",
+              rationale: "Approved via Guided L1 Triage Bar",
+            }),
+          },
+        );
+        await onUpdated?.(res.incident);
+        setBanner("success", `Guided Step: Approved ${incident.latest_plan_id} → ready to execute`);
+      } else if (s === "EXECUTING" && incident.latest_plan_id) {
+        const targetName = incident.attributed_cause
+          ? `${incident.attributed_cause.object_kind}/${incident.attributed_cause.object_name}`
+          : `Service/${incident.service_id}`;
+        const res = await apiFetch<{ incident: IncidentRecord }>(
+          `/api/v1/incidents/${incident.id}/actions`,
+          {
+            method: "POST",
+            token,
+            body: JSON.stringify({
+              plan_id: incident.latest_plan_id,
+              action_id: `ACT-GUIDE-${incident.id}`,
+              action: "open_revert_pr",
+              target: targetName,
+              idempotency_key: `guide-idem-${incident.id.toLowerCase()}`,
+              dry_run: false,
+            }),
+          },
+        );
+        await onUpdated?.(res.incident);
+        setBanner("success", `Guided Step: Executed Saga → incident moved to ${res.incident.status}`);
+      } else if (s === "VERIFYING" && !incident.recovery_verified) {
+        const res = await apiFetch<{ incident: IncidentRecord; note: string }>(
+          `/api/v1/incidents/${incident.id}/verification`,
+          {
+            method: "POST",
+            token,
+            body: JSON.stringify({ cause_removed: true, symptom_resolved: true }),
+          },
+        );
+        await onUpdated?.(res.incident);
+        setBanner("success", res.note);
+      } else if (s === "VERIFYING" && incident.recovery_verified) {
+        const res = await apiFetch<{ incident: IncidentRecord }>(
+          `/api/v1/incidents/${incident.id}/closure`,
+          {
+            method: "POST",
+            token,
+            body: JSON.stringify({ summary: "Closed via Guided L1 Human Gate after verified recovery" }),
+          },
+        );
+        await onUpdated?.(res.incident);
+        setBanner("success", `Incident ${incident.id} closed (RESOLVED)`);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? `[${err.status} ${err.code}] ${err.detail || err.message}` : "Guided step failed";
+      setBanner("error", msg);
+    } finally {
+      setAdvancing(false);
+    }
+  }
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3.5 shadow-xs space-y-3">
@@ -149,13 +248,26 @@ export function IncidentLifecycleStepper({ incident }: { incident: IncidentRecor
             <span className="text-slate-700 dark:text-slate-300">{guideDetail}</span>
           </div>
         </div>
-        <a
-          href={jumpHref}
-          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 font-mono text-[11px] font-bold text-white shrink-0"
-        >
-          {jumpLabel}
-          <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {quickCtaLabel && (
+            <button
+              type="button"
+              disabled={advancing}
+              onClick={() => void runGuidedL1Step()}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 font-mono text-[11px] font-bold text-white disabled:opacity-50"
+            >
+              {advancing ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+              {quickCtaLabel}
+            </button>
+          )}
+          <a
+            href={jumpHref}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-600/50 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-800"
+          >
+            {jumpLabel}
+            <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">

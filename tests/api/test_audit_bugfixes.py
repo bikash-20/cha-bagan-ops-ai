@@ -218,3 +218,35 @@ def test_simulated_dataset_rehydrates_across_fresh_replica() -> None:
     assert rehydrated is not None
     assert rehydrated["transactions"] == sim1["transactions"]
     assert len(repo2.list_requests(ds_id, "payments-api")) == len(repo1.list_requests(ds_id, "payments-api"))
+
+
+def test_incident_timeline_series_and_sse_stream_once(tmp_path: Path) -> None:
+    """Verify causal time-series buckets (Part I & 72h Part II) and SSE platform_sync stream."""
+    client, _ = _client(tmp_path)
+
+    # Part I Scenario A timeline series + attributed causal marker
+    ds_a = client.post("/api/v1/datasets/load", json={"scenario": "A", "reading_mode": "corrected"}).json()["dataset_id"]
+    inc_a = client.post("/api/v1/incidents/evaluate", json={"dataset_id": ds_a, "service_id": "payments-api"}).json()["incident"]["id"]
+    ts_a = client.get(f"/api/v1/incidents/{inc_a}/timeline-series")
+    assert ts_a.status_code == 200
+    body_a = ts_a.json()
+    assert len(body_a["points"]) == 30
+    assert any(m["is_attributed_cause"] for m in body_a["change_markers"])
+
+    # Part II 72h Scenario I timeline series (last 60m with scrape_gap / counter_reset / change markers)
+    ds_i = client.post("/api/v1/datasets/load", json={"scenario": "I"}).json()["dataset_id"]
+    inc_i = client.post("/api/v1/incidents/evaluate", json={"dataset_id": ds_i, "service_id": "payments-api"}).json()["incident"]["id"]
+    ts_i = client.get(f"/api/v1/incidents/{inc_i}/timeline-series")
+    assert ts_i.status_code == 200
+    body_i = ts_i.json()
+    assert len(body_i["points"]) == 60
+    assert body_i["series_diagnostics"]["scrape_gap_detected"] is True
+    assert body_i["series_diagnostics"]["scrape_gap_minutes"] >= 2
+    assert any(m["is_attributed_cause"] for m in body_i["change_markers"])
+
+    # SSE stream (?once=true) yields valid text/event-stream frame
+    sse = client.get("/api/v1/events/stream?once=true")
+    assert sse.status_code == 200
+    assert "text/event-stream" in sse.headers["content-type"]
+    assert "event: platform_sync" in sse.text
+

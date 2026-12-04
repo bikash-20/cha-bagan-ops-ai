@@ -325,6 +325,38 @@ export interface ObservationBundle {
   queries_executed: Record<string, string>;
 }
 
+export interface TimelinePoint {
+  ts: string;
+  label: string;
+  raw_error_rate: number;
+  user_visible_error_rate: number;
+  p99_latency_ms: number;
+  requests: number;
+  scrape_gap: boolean;
+  counter_reset: boolean;
+}
+
+export interface TimelineChangeMarker {
+  id: string;
+  source: string;
+  object_label: string;
+  field_path?: string | null;
+  occurred_at: string;
+  synced_at?: string | null;
+  is_emergency: boolean;
+  is_attributed_cause: boolean;
+  summary: string;
+}
+
+export interface IncidentTimelineSeries {
+  incident_id: string;
+  dataset_id: string;
+  origin_badge: string;
+  resolution: string;
+  points: TimelinePoint[];
+  change_markers: TimelineChangeMarker[];
+}
+
 export interface RevisionRecord {
   id: string;
   source: string;
