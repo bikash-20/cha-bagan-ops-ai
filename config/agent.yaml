@@ -1,0 +1,51 @@
+# CHA-BAGAN OPS AI bounded agent configuration (R15, R16)
+# All guardrails are enforced in deterministic Python code outside the model.
+
+reasoning:
+  adapter: cascade          # cascade | ollama | openrouter | grok | rules | fault
+  cascade_order: [ollama, openrouter, grok, rules]
+  ollama:
+    endpoint: http://localhost:11434
+    model: llama3.2:3b
+    timeout_seconds: 12
+    temperature: 0.0
+  openrouter:
+    endpoint: https://openrouter.ai/api/v1/chat/completions
+    model: meta-llama/llama-3.3-70b-instruct:free
+    timeout_seconds: 15
+    temperature: 0.0
+  grok:
+    endpoint: https://api.x.ai/v1/chat/completions
+    model: grok-3-mini
+    timeout_seconds: 15
+    temperature: 0.0
+
+autonomy:                   # L0 observe · L1 suggest · L2 act with approval · L3 act within guardrails
+  default: L1
+  per_action:
+    retry_with_backoff: L3
+    refresh: L3
+    circuit_break: L3
+    fall_back: L2
+    open_revert_pr: L1
+    roll_back: L2
+    quarantine: L2
+    escalate: L1
+  kill_switch: false        # true drops every active incident to L0 within one step
+
+tools:                      # static allowlist enforced outside model
+  read: [query_metrics, query_logs, get_trace, list_changes, get_revision]
+  propose: [propose_attribution, propose_plan, ask_operator]
+  write: [open_revert_pr, apply_simulated_action]
+
+budgets:                    # per incident unless marked platform-wide
+  max_agent_steps: 12
+  max_tool_calls: 30
+  max_tokens: 60000
+  max_wall_clock_seconds: 300
+  max_identical_plans: 2
+  max_actions_per_hour: 3
+
+approvals:
+  timeout_minutes: 10
+  on_timeout: escalate      # never auto-approve

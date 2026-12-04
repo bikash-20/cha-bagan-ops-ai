@@ -1,0 +1,70 @@
+# CHA-BAGAN OPS AI R17 High-Availability Runtime Stack
+# Runs Postgres, API x2, separate Worker, and nginx LB (:8080) alongside stack/docker-compose.yml.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cha_bagan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cha_bagan}
+      POSTGRES_DB: ${POSTGRES_DB:-cha_bagan_ops}
+    ports: ["5432:5432"]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cha_bagan} -d ${POSTGRES_DB:-cha_bagan_ops}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api-1:
+    build: .
+    command: ["uv", "run", "--no-dev", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      INSTANCE_ID: api-1
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
+      OLLAMA_ENDPOINT: http://host.docker.internal:11434
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["8001:8001"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api-2:
+    build: .
+    command: ["uv", "run", "--no-dev", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      INSTANCE_ID: api-2
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
+      OLLAMA_ENDPOINT: http://host.docker.internal:11434
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["8002:8002"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["uv", "run", "--no-dev", "python", "-m", "worker.main"]
+    environment:
+      WORKER_ID: worker-1
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
+      OLLAMA_ENDPOINT: http://host.docker.internal:11434
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  lb:
+    image: nginx:1.27.2-alpine
+    volumes: ["./stack/lb/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["8080:8080"]
+    depends_on: [api-1, api-2]
+
+volumes:
+  pg-data: {}

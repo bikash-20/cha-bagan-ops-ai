@@ -1,0 +1,70 @@
+# CHA-BAGAN OPS AI SLO configuration (R1, R8)
+# Externalized from code so judges can alter objectives/exclusions live without re-ingesting.
+
+reading_mode: corrected        # corrected (Part II §17) | part1 (original statement numbers)
+lookback_mode: clean_prior_history   # clean_prior_history (11.8x on 5m fixture) | steady_state_projection (142x)
+
+services:
+  payments-api:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences   # occurrences | timeslices
+    latency_threshold_ms: 300.0
+    latency_objective: 0.99
+    min_traffic_rpm: 20
+  ledger-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+    latency_threshold_ms: 300.0
+    latency_objective: 0.99
+    min_traffic_rpm: 20
+  kyc-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+    latency_threshold_ms: 300.0
+    latency_objective: 0.99
+    min_traffic_rpm: 20
+  fx-rates-service:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999
+    window_days: 30
+    budgeting_method: occurrences
+    latency_threshold_ms: 300.0
+    latency_objective: 0.99
+    min_traffic_rpm: 20
+
+exclusions:
+  - id: canary-route
+    enabled: true
+    match: { is_canary: true }
+  - id: mesh-local-rate-limit
+    enabled: true
+    match: { mesh_rejected: true }
+  - id: retried-attempt
+    enabled: true
+    match: { attempt_number_gt: 1 }
+
+burn_rate_ladder:
+  - { tier: 1, long: 1h, short: 5m,  factor: 14.4, action: page }
+  - { tier: 2, long: 6h, short: 30m, factor: 6.0,  action: page }
+  - { tier: 3, long: 1d, short: 2h,  factor: 3.0,  action: page }
+  - { tier: 4, long: 3d, short: 6h,  factor: 1.0,  action: page }
+
+safety:
+  human_change_hold_minutes: 30
+  emergency_pattern: "^EMERGENCY-"
+  self_heal_controllers:
+    - { name: argocd, path: infra/mesh, self_heal: true, revert_seconds: 30 }
+
+timezone:
+  store: UTC
+  display: "+06:00"
