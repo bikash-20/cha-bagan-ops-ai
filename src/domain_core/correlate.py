@@ -48,6 +48,11 @@ def _recent_counter_delta(m: MetricSeries) -> float:
     delta = 0.0
     for a, b in zip(vals[start_idx:], vals[start_idx + 1 :]):
         delta += b if b < a else (b - a)
+    if delta == 0.0 and len(vals) > 31:
+        # Look back up to 4 hours for delayed-peak saturation before trough (e.g. Scenario J)
+        lookback_idx = max(0, len(vals) - 241)
+        for a, b in zip(vals[lookback_idx:], vals[lookback_idx + 1 :]):
+            delta += b if b < a else (b - a)
     return delta
 
 

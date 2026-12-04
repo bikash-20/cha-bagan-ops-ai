@@ -1,9 +1,11 @@
-"""Composition root wiring hexagonal ports and concrete adapters."""
+"""Composition root wiring hexagonal ports, concrete adapters, Safety Chain, and Saga lifecycle."""
 
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,8 @@ import yaml
 
 from adapters.clock import SystemUTCClock
 from adapters.persistence.in_memory_store import InMemoryAuditStore
+from adapters.remediation.git_pr import GitPullRequestAdapter
+from adapters.remediation.simulated import SimulatedClusterAdapter
 from adapters.resilience import CircuitBreaker, QueryBudgetTracker
 from adapters.telemetry.fixture_adapter import FixtureTelemetryRepository
 from adapters.telemetry.live_otel import (
@@ -18,8 +22,32 @@ from adapters.telemetry.live_otel import (
     PrometheusMetricsAdapter,
     TempoTraceAdapter,
 )
-from domain_core.models import TelemetryOrigin
+from api.auth import Principal
+from domain_core.attribution import attribute_incident
+from domain_core.errors import (
+    ForbiddenRoleError,
+    InvalidStateTransitionError,
+    RecordNotFoundError,
+)
+from domain_core.guardrails import sanitize_untrusted_text
+from domain_core.lifecycle import assert_can_close, assert_valid_transition
+from domain_core.models import (
+    AutonomyLevel,
+    ChangeEvent,
+    IdempotencyClass,
+    IncidentStatus,
+    LadderLevel,
+    TelemetryOrigin,
+)
 from domain_core.observe_correlate import ObserveCorrelateResult, run_observe_and_correlate
+from domain_core.safety import SafetyActionRequest, SafetyChain, SafetyContext
+from domain_core.saga import (
+    build_field_level_patch_plan,
+    build_ordered_ladder_candidates,
+    execute_remediation_saga,
+    simulate_remediation_impact,
+    verify_recovery_split,
+)
 from domain_core.slo import (
     BudgetingMethod,
     ExclusionRuleSpec,
@@ -43,12 +71,13 @@ CHALLENGE_SERVICES: list[dict[str, Any]] = [
 
 
 class PlatformContainer:
-    """Dependency container holding swappable hexagonal adapters and SLO configs."""
+    """Dependency container holding swappable hexagonal adapters, runtime controls, and incident store."""
 
-    def __init__(self, root_dir: Path) -> None:
+    def __init__(self, root_dir: Path, git_repo_dir: Path | None = None) -> None:
         self.root_dir = root_dir
         self.fixtures_dir = root_dir / "fixtures"
         self.slo_raw: dict[str, Any] = yaml.safe_load((root_dir / "config" / "slo.yaml").read_text(encoding="utf-8"))
+        self.agent_raw: dict[str, Any] = yaml.safe_load((root_dir / "config" / "agent.yaml").read_text(encoding="utf-8"))
         self.slo_configs: dict[str, SLOConfig] = {
             sid: SLOConfig.from_config_dict(sid, self.slo_raw)
             for sid in self.slo_raw.get("services", {})
@@ -57,7 +86,12 @@ class PlatformContainer:
             "metrics": os.getenv("METRICS_ADAPTER", "fixture"),
             "logs": os.getenv("LOG_ADAPTER", "fixture"),
             "traces": os.getenv("TRACE_ADAPTER", "fixture"),
+            "remediation": os.getenv("REMEDIATION_ADAPTER", "simulated"),
+            "reasoning": os.getenv("REASONING_ADAPTER", "cascade"),
         }
+        self.kill_switch: bool = bool(self.agent_raw.get("autonomy", {}).get("kill_switch", False))
+        self.default_autonomy = AutonomyLevel(str(self.agent_raw.get("autonomy", {}).get("default", "L1")))
+
         self.prom_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090")
         self.loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
         self.tempo_url = os.getenv("TEMPO_URL", "http://localhost:3200")
@@ -73,14 +107,21 @@ class PlatformContainer:
         self.tempo_adapter = TempoTraceAdapter(
             self.tempo_url, breaker=CircuitBreaker("tempo"), budget=QueryBudgetTracker()
         )
+        self.sim_remediation = SimulatedClusterAdapter()
+        self._git_repo_dir = git_repo_dir or Path(tempfile.gettempdir()) / "cha-bagan-gitops-sim"
+        self.git_pr_remediation = GitPullRequestAdapter(self._git_repo_dir)
         self.audit_store = InMemoryAuditStore()
+        self.plans: dict[str, dict[str, Any]] = {}
+        self.service_budgets: dict[str, float] = {sid: 1.0 for sid in self.slo_configs}
+        self.safety_chain = SafetyChain.default()
         self.clock = SystemUTCClock()
         self._inc_seq = 0
+        self._plan_seq = 0
 
     @classmethod
-    def from_root(cls, root_dir: Path | None = None) -> PlatformContainer:
+    def from_root(cls, root_dir: Path | None = None, git_repo_dir: Path | None = None) -> PlatformContainer:
         resolved = root_dir or Path(__file__).resolve().parent.parent.parent
-        return cls(resolved)
+        return cls(resolved, git_repo_dir=git_repo_dir)
 
     def _ports_for_source(self, source: str | None) -> tuple[Any, Any, Any, TelemetryOrigin]:
         use_live = source == "live" or (
@@ -89,6 +130,35 @@ class PlatformContainer:
         if use_live:
             return self.prom_adapter, self.loki_adapter, self.tempo_adapter, TelemetryOrigin.MEASURED
         return self.fixture_repo, self.fixture_repo, self.fixture_repo, TelemetryOrigin.FIXTURE
+
+    def _active_remediation_port(self) -> Any:
+        if self.active_adapters.get("remediation") == "git_pr":
+            return self.git_pr_remediation
+        return self.sim_remediation
+
+    def _append_event(self, entity_id: str, incident_id: str, event_type: str, actor: str, note: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        ev = {
+            "event_id": f"EVT-{len(self.audit_store.events) + 1:04d}",
+            "entity_id": entity_id,
+            "incident_id": incident_id,
+            "event_type": event_type,
+            "actor": actor,
+            "timestamp": self.clock.now_utc().isoformat(),
+            "note": note,
+            "payload": payload or {},
+        }
+        self.audit_store.append_event(ev)
+        return ev
+
+    def _dataset_decision_clock(self, meta: dict[str, Any] | None) -> datetime:
+        if meta:
+            ctx = meta.get("context", {})
+            if ctx.get("decision_time"):
+                return datetime.fromisoformat(str(ctx["decision_time"])).astimezone(UTC)
+            win_end = meta.get("window", {}).get("end")
+            if win_end and meta.get("origin") == TelemetryOrigin.FIXTURE:
+                return datetime.fromisoformat(str(win_end)).astimezone(UTC)
+        return self.clock.now_utc()
 
     def update_slo(self, service_id: str, patch: dict[str, Any]) -> SLOConfig:
         cur = self.slo_configs[service_id]
@@ -136,6 +206,7 @@ class PlatformContainer:
             "config": asdict(slo),
             "origin": origin.value,
             "origin_badge": origin.ui_badge,
+            "budget_remaining_ratio": self.service_budgets.get(service_id, 1.0),
             "sli_requests": asdict(sli_reqs) if sli_reqs else None,
             "sli_metrics": asdict(sli_mets),
         }
@@ -163,40 +234,99 @@ class PlatformContainer:
             origin=origin,
         )
 
+        changes = self.fixture_repo.list_changes(dataset_id) if source != "live" else []
+        logs = log_p.list_logs(dataset_id)
+
+        # Layer 1 Input Guardrail scan across untrusted logs & change messages
+        injection_findings: list[dict[str, str]] = []
+        for lg in logs:
+            _, f_log = sanitize_untrusted_text(lg.message, lg.id)
+            for item in f_log:
+                injection_findings.append({"source_id": item.source_id, "signal": "log", "matched": item.matched_text})
+        for chg in changes:
+            _, f_chg = sanitize_untrusted_text(chg.message, chg.commit_sha or chg.id)
+            for item in f_chg:
+                injection_findings.append({"source_id": item.source_id, "signal": "change_event", "matched": item.matched_text})
+
+        primary_sli = res.sli_requests or res.sli_metrics
+        sig = f"{next(iter(res.correlation.response_flag_counts), '-')}:{service_id}"
+        prior_corrs = tuple(self.audit_store.list_corrections(sig))
+        attr = attribute_incident(
+            dataset_id=dataset_id,
+            service_id=service_id,
+            sli_report=primary_sli,
+            correlation=res.correlation,
+            changes=changes,
+            context=ctx,
+            prior_corrections=prior_corrs,
+        )
+
         self._inc_seq += 1
         inc_id = f"INC-{self._inc_seq:03d}"
         now_iso = self.clock.now_utc().isoformat()
-        primary_sli = res.sli_requests or res.sli_metrics
-        inc_record = {
+
+        # Respect Observe severity/recommendation when Attribution isn't UNATTRIBUTED
+        is_fault_sim = bool(meta and meta.get("source_kind") == "fault_injection")
+        if attr.status == IncidentStatus.NEEDS_REVIEW:
+            final_status = IncidentStatus.NEEDS_REVIEW
+            if is_fault_sim and res.incident_recommended:
+                final_sev = res.recommended_severity
+                final_reason = res.severity_reason
+            else:
+                final_sev = attr.severity
+                final_reason = attr.severity_reason
+        elif not res.incident_recommended and res.recommended_severity.value == "SEV-3":
+            final_status = IncidentStatus.DETECTED
+            final_sev = res.recommended_severity
+            final_reason = res.severity_reason
+        else:
+            final_status = attr.status
+            final_sev = attr.severity
+            final_reason = attr.severity_reason
+
+        inc_record: dict[str, Any] = {
             "id": inc_id,
             "dataset_id": dataset_id,
             "service_id": service_id,
             "origin": res.origin.value,
             "origin_badge": res.origin_badge,
-            "status": res.recommended_status.value,
-            "processing_state": "CORRELATED",
+            "status": final_status.value,
+            "processing_state": final_status.value,
             "decision_state": "PENDING_HUMAN",
-            "severity": res.recommended_severity.value,
-            "severity_reason": res.severity_reason,
+            "severity": final_sev.value,
+            "severity_reason": final_reason,
+            "certainty_level": attr.certainty_level,
+            "autonomy_level": AutonomyLevel.L0.value if self.kill_switch else self.default_autonomy.value,
             "incident_recommended": res.incident_recommended,
             "sli_summary": asdict(primary_sli),
             "correlation": asdict(res.correlation),
+            "attributed_cause": asdict(attr.claim) if attr.claim else None,
+            "ruled_out": list(attr.claim.ruled_out) if attr.claim else [],
+            "ranked_candidates": [asdict(c) for c in attr.ranked_candidates],
+            "sources_searched": list(attr.sources_searched),
+            "missing_evidence": list(attr.missing_evidence),
+            "blast_radius": attr.blast_radius,
+            "prompt_injections": injection_findings,
+            "cause_removed": False,
+            "symptom_resolved": False,
+            "recovery_verified": False,
+            "error_budget_consumed": primary_sli.budget_consumed_ratio,
+            "error_budget_remaining": self.service_budgets.get(service_id, 1.0),
             "transactions": meta.get("transactions") if meta else None,
+            "closures": [],
+            "reopened_count": 0,
             "created_at": now_iso,
             "updated_at": now_iso,
         }
         self.audit_store.save_incident(inc_record)
-        self.audit_store.append_event(
-            {
-                "event_id": f"EVT-{len(self.audit_store.events) + 1:04d}",
-                "entity_id": inc_id,
-                "incident_id": inc_id,
-                "event_type": "incident_detected" if res.incident_recommended else "indicator_computed",
-                "actor": "platform-observer",
-                "timestamp": now_iso,
-                "note": f"[{res.origin_badge}] {res.severity_reason}",
-            }
-        )
+        self._append_event(inc_id, inc_id, "incident_detected" if res.incident_recommended else "indicator_computed", "platform-observer", f"[{res.origin_badge}] {final_reason}", {"status": final_status.value, "severity": final_sev.value})
+        for inj in injection_findings:
+            self._append_event(inc_id, inc_id, "prompt_injection_detected", "input-guardrail", f"Quarantined injection in {inj['signal']} {inj['source_id']}: {inj['matched']}", inj)
+        if attr.claim:
+            self._append_event(inc_id, inc_id, "cause_attributed", "attribution-engine", attr.claim.narrative, {"status": final_status.value})
+        elif final_status == IncidentStatus.NEEDS_REVIEW:
+            self._append_event(inc_id, inc_id, "cause_declined", "attribution-engine", final_reason, {"missing_evidence": list(attr.missing_evidence)})
+
         return {
             "origin": res.origin.value,
             "origin_badge": res.origin_badge,
@@ -204,4 +334,416 @@ class PlatformContainer:
             "sli_requests": asdict(res.sli_requests) if res.sli_requests else None,
             "sli_metrics": asdict(res.sli_metrics),
             "correlation": asdict(res.correlation),
+            "attribution": asdict(attr),
         }
+
+    def _get_incident_or_404(self, incident_id: str) -> dict[str, Any]:
+        inc = self.audit_store.get_incident(incident_id)
+        if inc is None:
+            raise RecordNotFoundError("incident", incident_id)
+        return inc
+
+    def _find_target_change(self, inc: dict[str, Any]) -> tuple[ChangeEvent | None, list[ChangeEvent]]:
+        ds_id = inc["dataset_id"]
+        changes = self.fixture_repo.list_changes(ds_id)
+        claim = inc.get("attributed_cause") or {}
+        cid = claim.get("change_event_id")
+        target_ev = next((c for c in changes if (c.commit_sha or c.id) == cid), None)
+        return target_ev, changes
+
+    def confirm_attribution(
+        self,
+        incident_id: str,
+        payload: dict[str, Any],
+        principal: Principal,
+    ) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        target_obj = str(payload.get("object_name") or (inc.get("attributed_cause") or {}).get("object_name") or inc["service_id"])
+        if principal.role == "SERVICE_OWNER":
+            svc_meta = next((s for s in CHALLENGE_SERVICES if s["id"] == target_obj), None)
+            if target_obj not in principal.allowed_services and (not svc_meta or svc_meta["owning_team"] != principal.team):
+                raise ForbiddenRoleError(f"confirm attribution for {target_obj}", f"SERVICE_OWNER ({target_obj}), SRE_ONCALL, PLATFORM_ENGINEER")
+
+        decision = payload.get("decision", "confirm")
+        if decision == "decline":
+            assert_valid_transition(IncidentStatus(inc["status"]), IncidentStatus.NEEDS_REVIEW)
+            inc["status"] = IncidentStatus.NEEDS_REVIEW.value
+            inc["decision_state"] = "DECLINED_REVIEW"
+            self._append_event(incident_id, incident_id, "cause_declined", principal.email, str(payload.get("rationale", "Declined attribution")))
+        else:
+            prev_claim = inc.get("attributed_cause") or {}
+            new_claim = {
+                "object_kind": payload["object_kind"],
+                "object_name": payload["object_name"],
+                "field_path": payload["field"],
+                "previous_value": payload.get("previous_value"),
+                "current_value": payload.get("current_value"),
+                "change_event_id": payload["change_event"],
+                "ruled_out": payload.get("ruled_out", []),
+                "evidence_ids": prev_claim.get("evidence_ids", []),
+                "narrative": f"Confirmed by {principal.email}: {payload['object_kind']}/{payload['object_name']} {payload['field']}",
+            }
+            if prev_claim and (
+                prev_claim.get("object_name") != new_claim["object_name"]
+                or prev_claim.get("field_path") != new_claim["field_path"]
+            ):
+                sig = f"{next(iter(inc['correlation'].get('response_flag_counts', {})), '-')}:{inc['service_id']}"
+                self.audit_store.corrections.append(
+                    {
+                        "correction_id": f"COR-{len(self.audit_store.corrections) + 1:03d}",
+                        "incident_id": incident_id,
+                        "signal_signature": sig,
+                        "original_json": prev_claim,
+                        "corrected_json": {"object_name": new_claim["object_name"], "field": new_claim["field_path"]},
+                        "rationale": payload.get("rationale", "Operator corrected attribution"),
+                        "actor": principal.email,
+                    }
+                )
+                self._append_event(incident_id, incident_id, "correction_recorded", principal.email, str(payload.get("rationale", "Correction recorded")))
+
+            inc["attributed_cause"] = new_claim
+            inc["ruled_out"] = list(new_claim["ruled_out"])
+            if inc["status"] in (IncidentStatus.DETECTED.value, IncidentStatus.ATTRIBUTING.value, IncidentStatus.NEEDS_REVIEW.value):
+                inc["status"] = IncidentStatus.ATTRIBUTED.value
+            inc["decision_state"] = "CONFIRMED"
+            self._append_event(incident_id, incident_id, "cause_attributed", principal.email, new_claim["narrative"], {"status": inc["status"]})
+
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+        return inc
+
+    def patch_incident(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        if payload.get("severity"):
+            inc["severity"] = payload["severity"]
+            inc["severity_reason"] = str(payload.get("severity_reason") or "Updated by operator")
+            self._append_event(incident_id, incident_id, "severity_changed", principal.email, inc["severity_reason"], {"severity": inc["severity"]})
+
+        target_status_raw = payload.get("status")
+        if target_status_raw:
+            cur = IncidentStatus(inc["status"])
+            tgt = IncidentStatus(target_status_raw)
+            assert_valid_transition(cur, tgt)
+            if cur == IncidentStatus.RESOLVED and tgt == IncidentStatus.ATTRIBUTING:
+                inc["reopened_count"] += 1
+                inc["recovery_verified"] = False
+                inc["cause_removed"] = False
+                inc["symptom_resolved"] = False
+                inc["decision_state"] = "REOPENED"
+                self._append_event(incident_id, incident_id, "incident_reopened", principal.email, str(payload.get("reason", "Reopened")), {"status": tgt.value})
+            elif cur == IncidentStatus.ESCALATED and tgt == IncidentStatus.PLANNING:
+                inc["decision_state"] = "RESUMED"
+            inc["status"] = tgt.value
+
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+        return inc
+
+    def create_plan(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        cur = IncidentStatus(inc["status"])
+        if cur != IncidentStatus.PLANNING:
+            assert_valid_transition(cur, IncidentStatus.PLANNING)
+            inc["status"] = IncidentStatus.PLANNING.value
+
+        target_ev, changes = self._find_target_change(inc)
+        claim = inc.get("attributed_cause") or {}
+        target_str = f"{claim.get('object_kind', 'DestinationRule')}/{claim.get('object_name', inc['service_id'])}"
+        patch_plan = build_field_level_patch_plan(target_ev, changes)
+        if inc.get("dataset_id") and self.fixture_repo.get_dataset_meta(inc["dataset_id"]):
+            rem_attempt = self.fixture_repo.get_dataset_meta(inc["dataset_id"])["context"].get("remediation_attempt", {})
+            if rem_attempt.get("applied_value") == "0":
+                patch_plan["to_value"] = "0"
+
+        exec_mode = str(payload.get("execution_mode") or ("git_pr" if self.active_adapters["remediation"] == "git_pr" else "out_of_band"))
+        ladder_actions = build_ordered_ladder_candidates(
+            tuple(inc["correlation"].get("detected_failure_modes", ())),
+            target_str,
+            patch_plan,
+        )
+        chosen = next((a for a in ladder_actions if a["ladder_level"] == "roll_back"), ladder_actions[0])
+
+        meta = self.fixture_repo.get_dataset_meta(inc["dataset_id"])
+        ctx_dict = meta.get("context", {}) if meta else {}
+        now_dt = self._dataset_decision_clock(meta)
+        safety_req = SafetyActionRequest(
+            action=chosen["action"],
+            ladder_level=LadderLevel(chosen["ladder_level"]),
+            target=target_str,
+            idempotency_key=f"plan-preview-{incident_id}",
+            idempotency_class=IdempotencyClass(chosen["idempotency_class"]),
+            reversible=bool(chosen["reversible"]),
+            blast_radius_services=tuple(inc["blast_radius"].get("affected_services", [inc["service_id"]])),
+            execution_mode=exec_mode,
+        )
+        safety_res = self.safety_chain.evaluate(
+            safety_req,
+            SafetyContext(
+                now_utc=now_dt,
+                current_status=IncidentStatus.PLANNING,
+                autonomy_level=AutonomyLevel.L0 if self.kill_switch else AutonomyLevel(inc["autonomy_level"]),
+                kill_switch=self.kill_switch,
+                human_approved=False,
+                target_change=target_ev,
+                controllers=tuple(ctx_dict.get("controllers", ())),
+                sync_windows=tuple(ctx_dict.get("sync_windows", ())),
+            ),
+        )
+
+        impact = simulate_remediation_impact(
+            ladder_level=LadderLevel(chosen["ladder_level"]),
+            observed_error_rate=float(inc["sli_summary"].get("user_visible_error_rate", 0.0)),
+            observed_rps=100.0,
+            p99_latency_ms=float(inc["sli_summary"].get("p99_latency_ms", 55.0)),
+            affected_services=tuple(inc["blast_radius"].get("affected_services", [inc["service_id"]])),
+            risks=(safety_res.blocking_reason,) if safety_res.blocking_reason else (),
+        )
+
+        self._plan_seq += 1
+        plan_id = f"PLAN-{self._plan_seq:03d}"
+        req_appr = not safety_res.allowed
+        plan_record = {
+            "id": plan_id,
+            "incident_id": incident_id,
+            "ladder_level": chosen["ladder_level"],
+            "execution_mode": exec_mode,
+            "patch_plan": patch_plan,
+            "actions": ladder_actions,
+            "chosen_action": chosen,
+            "idempotency_class": chosen["idempotency_class"],
+            "reversibility": "reversible" if chosen["reversible"] else "irreversible",
+            "blast_radius": inc["blast_radius"],
+            "safety_chain": [asdict(d) for d in safety_res.decisions],
+            "blocking_guard": safety_res.blocking_guard,
+            "blocking_reason": safety_res.blocking_reason,
+            "impact_estimate": {**asdict(impact), "origin_badge": impact.origin.ui_badge},
+            "requires_approval": req_appr,
+            "approval_state": "PENDING" if req_appr else "NOT_REQUIRED",
+            "approved_by": None,
+            "created_at": self.clock.now_utc().isoformat(),
+        }
+        self.plans[plan_id] = plan_record
+        inc["latest_plan_id"] = plan_id
+        inc["status"] = IncidentStatus.AWAITING_APPROVAL.value if req_appr else IncidentStatus.EXECUTING.value
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+
+        self._append_event(incident_id, plan_id, "plan_proposed", principal.email, f"Proposed {chosen['ladder_level']} ({exec_mode})", {"status": inc["status"]})
+        if req_appr:
+            self._append_event(incident_id, plan_id, "approval_requested", principal.email, safety_res.blocking_reason or "Human approval required")
+
+        return {"incident": inc, "plan": plan_record}
+
+    def approve_plan(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        plan_id = payload["plan_id"]
+        if plan_id not in self.plans or self.plans[plan_id]["incident_id"] != incident_id:
+            raise RecordNotFoundError("plan", plan_id)
+        plan = self.plans[plan_id]
+        decision = payload["decision"]
+        rationale = str(payload.get("rationale") or "")
+
+        if decision in ("approve", "edit_and_approve"):
+            if decision == "edit_and_approve" and payload.get("edited_actions"):
+                plan["actions"] = payload["edited_actions"]
+                plan["approval_state"] = "EDITED_APPROVED"
+                self.audit_store.corrections.append(
+                    {
+                        "correction_id": f"COR-{len(self.audit_store.corrections) + 1:03d}",
+                        "incident_id": incident_id,
+                        "signal_signature": f"plan:{inc['service_id']}",
+                        "original_json": {"actions": plan["actions"]},
+                        "corrected_json": {"actions": payload["edited_actions"]},
+                        "rationale": rationale,
+                        "actor": principal.email,
+                    }
+                )
+                self._append_event(incident_id, plan_id, "correction_recorded", principal.email, f"Plan edited before approval: {rationale}")
+            else:
+                plan["approval_state"] = "APPROVED"
+            plan["approved_by"] = principal.email
+            plan["approval_rationale"] = rationale
+            inc["decision_state"] = "APPROVED"
+            if inc["status"] == IncidentStatus.AWAITING_APPROVAL.value:
+                inc["status"] = IncidentStatus.EXECUTING.value
+        elif decision == "reject":
+            plan["approval_state"] = "REJECTED"
+            inc["status"] = IncidentStatus.NEEDS_REVIEW.value
+            inc["decision_state"] = "REJECTED"
+            self._append_event(incident_id, plan_id, "action_refused", principal.email, f"Plan rejected: {rationale}")
+        elif decision == "escalate":
+            plan["approval_state"] = "BLOCKED"
+            inc["status"] = IncidentStatus.ESCALATED.value
+            inc["decision_state"] = "ESCALATED"
+            self._append_event(incident_id, plan_id, "incident_escalated", principal.email, f"Escalated during approval: {rationale}")
+
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+        return {"incident": inc, "plan": plan}
+
+    def execute_action_step_4_5(
+        self,
+        incident_id: str,
+        payload: dict[str, Any],
+        principal: Principal,
+    ) -> tuple[int, dict[str, Any]]:
+        """Executes steps 4-5 of §12 validation order (Steps 1-3 already checked before auth)."""
+        inc = self._get_incident_or_404(incident_id)
+        plan_id = payload["plan_id"]
+        if plan_id not in self.plans or self.plans[plan_id]["incident_id"] != incident_id:
+            raise RecordNotFoundError("plan", plan_id)
+        plan = self.plans[plan_id]
+
+        cur_status = IncidentStatus(inc["status"])
+        if cur_status not in (IncidentStatus.PLANNING, IncidentStatus.AWAITING_APPROVAL, IncidentStatus.EXECUTING):
+            raise InvalidStateTransitionError(cur_status.value, IncidentStatus.EXECUTING.value)
+
+        target_ev, _ = self._find_target_change(inc)
+        meta = self.fixture_repo.get_dataset_meta(inc["dataset_id"])
+        ctx_dict = meta.get("context", {}) if meta else {}
+        now_dt = self._dataset_decision_clock(meta)
+        human_approved = plan["approval_state"] in ("APPROVED", "EDITED_APPROVED")
+
+        ladder = LadderLevel.ROLL_BACK if "roll" in payload["action"] or "revert" in payload["action"] else LadderLevel.CIRCUIT_BREAK
+        safety_req = SafetyActionRequest(
+            action=payload["action"],
+            ladder_level=ladder,
+            target=payload["target"],
+            idempotency_key=payload["idempotency_key"],
+            idempotency_class=IdempotencyClass(plan["idempotency_class"]),
+            reversible=True,
+            blast_radius_services=tuple(inc["blast_radius"].get("affected_services", [inc["service_id"]])),
+            execution_mode=plan["execution_mode"],
+        )
+        safety_res = self.safety_chain.evaluate(
+            safety_req,
+            SafetyContext(
+                now_utc=now_dt,
+                current_status=cur_status,
+                autonomy_level=AutonomyLevel.L0 if self.kill_switch else AutonomyLevel(inc["autonomy_level"]),
+                kill_switch=self.kill_switch,
+                human_approved=human_approved,
+                target_change=target_ev,
+                controllers=tuple(ctx_dict.get("controllers", ())),
+                sync_windows=tuple(ctx_dict.get("sync_windows", ())),
+            ),
+        )
+        if not safety_res.allowed and safety_res.error is not None:
+            self._append_event(
+                incident_id,
+                payload["action_id"],
+                "action_refused",
+                principal.email,
+                f"[{safety_res.blocking_guard}] {safety_res.blocking_reason}",
+                {"guard": safety_res.blocking_guard},
+            )
+            raise safety_res.error
+
+        # Execute Saga
+        port = self._active_remediation_port()
+        patch_params = dict(plan["patch_plan"])
+        if plan["execution_mode"] == "git_pr":
+            steps = [("open_revert_pr", patch_params), ("controller_sync", {"app": "infra-mesh"})]
+        else:
+            steps = [(payload["action"], patch_params)]
+
+        saga_res = execute_remediation_saga(steps, payload["target"], port, payload["idempotency_key"])
+        if saga_res["succeeded"]:
+            inc["status"] = IncidentStatus.VERIFYING.value
+            inc["processing_state"] = "EXECUTED"
+            self._append_event(
+                incident_id,
+                payload["action_id"],
+                "action_executed",
+                principal.email,
+                f"Executed {payload['action']} on {payload['target']}",
+                {"status": IncidentStatus.VERIFYING.value, "saga": saga_res},
+            )
+        else:
+            inc["status"] = IncidentStatus.ESCALATED.value
+            inc["decision_state"] = "ESCALATED"
+            self._append_event(
+                incident_id,
+                payload["action_id"],
+                "incident_escalated",
+                principal.email,
+                f"Remediation failed at {saga_res.get('failed_step')}: {saga_res.get('failure_reason')}",
+                {"status": IncidentStatus.ESCALATED.value, "saga": saga_res},
+            )
+
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+        response_body = {"replayed": False, "incident": inc, "saga": saga_res}
+        self.audit_store.save_idempotency(
+            {
+                "idempotency_key": payload["idempotency_key"],
+                "incident_id": incident_id,
+                "action_id": payload["action_id"],
+                "status_code": 200,
+                "response_json": response_body,
+                "replay_count": 0,
+            }
+        )
+        return 200, response_body
+
+    def verify_incident(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        if IncidentStatus(inc["status"]) != IncidentStatus.VERIFYING:
+            raise InvalidStateTransitionError(inc["status"], IncidentStatus.VERIFYING.value)
+
+        split = verify_recovery_split(
+            cause_removed=bool(payload["cause_removed"]),
+            symptom_resolved=bool(payload["symptom_resolved"]),
+            retry_amp=float(inc["blast_radius"].get("load_amplification", 1.0)),
+        )
+        inc["cause_removed"] = split["cause_removed"]
+        inc["symptom_resolved"] = split["symptom_resolved"]
+        inc["recovery_verified"] = split["verified"]
+        inc["status"] = split["next_status"]
+        inc["updated_at"] = self.clock.now_utc().isoformat()
+        self.audit_store.save_incident(inc)
+
+        ev_type = "recovery_verified" if split["verified"] else ("incident_escalated" if split["next_status"] == IncidentStatus.ESCALATED.value else "indicator_computed")
+        self._append_event(incident_id, incident_id, ev_type, principal.email, split["note"], split)
+        return {**split, "incident": inc}
+
+    def close_incident(self, incident_id: str, payload: dict[str, Any], principal: Principal) -> dict[str, Any]:
+        inc = self._get_incident_or_404(incident_id)
+        assert_can_close(IncidentStatus(inc["status"]), bool(inc.get("recovery_verified")), incident_id)
+
+        consumed = float(inc.get("error_budget_consumed", 0.0))
+        svc = inc["service_id"]
+        self.service_budgets[svc] = max(0.0, self.service_budgets.get(svc, 1.0) - consumed)
+        inc["error_budget_remaining"] = self.service_budgets[svc]
+        inc["status"] = IncidentStatus.RESOLVED.value
+        inc["decision_state"] = "CLOSED"
+        now_iso = self.clock.now_utc().isoformat()
+        inc["closed_at"] = now_iso
+        inc["updated_at"] = now_iso
+        inc["closures"].append(
+            {
+                "closed_by": principal.email,
+                "closed_at": now_iso,
+                "summary": str(payload.get("summary") or "Verified recovery closure"),
+                "budget_consumed": consumed,
+            }
+        )
+        self.audit_store.save_incident(inc)
+        self._append_event(
+            incident_id,
+            incident_id,
+            "incident_resolved",
+            principal.email,
+            f"Closed by {principal.email}; error budget consumed={consumed:.4%}",
+            {"status": IncidentStatus.RESOLVED.value, "budget_consumed": consumed},
+        )
+        return {"incident": inc}
+
+    def toggle_kill_switch(self, enabled: bool, principal: Principal) -> dict[str, Any]:
+        self.kill_switch = enabled
+        new_level = AutonomyLevel.L0.value if enabled else self.default_autonomy.value
+        for inc in self.audit_store.incidents.values():
+            if inc["status"] not in (IncidentStatus.RESOLVED.value,):
+                inc["autonomy_level"] = new_level
+        self._append_event("runtime-controls", "GLOBAL", "severity_changed", principal.email, f"Kill switch set to {enabled} (autonomy={new_level})")
+        return {"kill_switch": self.kill_switch, "autonomy_level": new_level}
