@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import asdict
 from typing import Any
 
@@ -145,6 +146,14 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def meta_otel_middleware(request: Request, call_next: Any) -> Any:
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        ms = (time.perf_counter() - t0) * 1000.0
+        ctr.meta_telemetry.record_request(request.method, request.url.path, response.status_code, ms)
+        return response
+
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
         return JSONResponse(
@@ -158,6 +167,13 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "instance_id": INSTANCE_ID}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            ctr.export_prometheus_metrics().decode("utf-8"),
+            media_type="text/plain; version=0.0.4",
+        )
 
     @app.get("/ready")
     def ready() -> dict[str, Any]:
@@ -341,10 +357,25 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
 
     @app.get("/api/v1/history/{entity_id}")
     def get_history(entity_id: str) -> dict[str, Any]:
-        evs = [e for e in ctr.audit_store.events if e["entity_id"] == entity_id or e["incident_id"] == entity_id]
-        if not evs and ctr.audit_store.get_incident(entity_id) is None and entity_id not in ctr.plans:
+        evs = ctr.audit_store.list_events(entity_id)
+        if not evs and ctr.audit_store.get_incident(entity_id) is None and ctr.audit_store.get_plan(entity_id) is None:
             raise RecordNotFoundError("entity", entity_id)
         return {"entity_id": entity_id, "events": evs}
+
+    @app.get("/api/v1/admin/telemetry")
+    def admin_telemetry() -> dict[str, Any]:
+        return ctr.admin_telemetry()
+
+    @app.get("/api/v1/calibration")
+    def calibration() -> dict[str, Any]:
+        return ctr.calibration_summary()
+
+    @app.get("/api/v1/incidents/{incident_id}/pir")
+    def get_pir(incident_id: str, format: str = Query(default="json")) -> Any:
+        bundle = ctr.pir_for_incident(incident_id)
+        if format == "markdown":
+            return PlainTextResponse(bundle["markdown"], media_type="text/markdown; charset=utf-8")
+        return bundle
 
     # --- Incident Lifecycle (§11 + Exact §12 Validation Order) ---
     @app.post("/api/v1/incidents/evaluate")
@@ -426,8 +457,7 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
         # §12 Step 1: Field presence & type already validated by Pydantic (422)
         # §12 Step 2: Identifier resolution (404, no coercion)
         ctr._get_incident_or_404(incident_id)
-        if req.plan_id not in ctr.plans or ctr.plans[req.plan_id]["incident_id"] != incident_id:
-            raise RecordNotFoundError("plan", req.plan_id)
+        ctr._get_plan_or_404(incident_id, req.plan_id)
 
         # §12 Step 3: Idempotency check BEFORE authorization & state preconditions
         existing = ctr.audit_store.get_idempotency(req.idempotency_key)

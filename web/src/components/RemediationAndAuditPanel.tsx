@@ -463,12 +463,21 @@ export function RemediationAndAuditPanel({
 
       {/* Auditable Event Timeline */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <History className="h-4 w-4 text-emerald-700" />
             Immutable Audit Timeline ({events.length})
           </div>
-          <span className="font-mono text-[11px] text-slate-500">Event-Sourced Log</span>
+          <div className="flex items-center gap-2">
+            <a
+              href={`/api/v1/incidents/${incident.id}/pir?format=markdown`}
+              download={`${incident.id}-pir.md`}
+              className="rounded border border-emerald-700 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100"
+            >
+              Download PIR (.md)
+            </a>
+            <span className="font-mono text-[11px] text-slate-500">Event-Sourced Log</span>
+          </div>
         </div>
         <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 text-xs">
           {events.map((ev) => (

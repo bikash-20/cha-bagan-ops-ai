@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Activity, Gauge, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api";
-import type { IncidentRecord } from "@/lib/types";
+import type { IncidentRecord, SLISummary } from "@/lib/types";
 import { ProvenanceBadge } from "@/components/ProvenanceBadge";
 import { useOps } from "@/components/OpsContext";
 
@@ -15,28 +15,41 @@ export function SliMetricsPanel({
   onReloadIncident: () => Promise<void>;
 }) {
   const { setBanner } = useOps();
-  const [objective, setObjective] = useState(0.999);
+  const [objective, setObjective] = useState<number>(incident.sli_summary.objective || 0.999);
+  const [lookbackMode, setLookbackMode] = useState<string>(
+    incident.sli_summary.lookback_mode || "clean_prior_history",
+  );
   const [canaryExcluded, setCanaryExcluded] = useState(true);
   const [limiterExcluded, setLimiterExcluded] = useState(true);
   const [retriesExcluded, setRetriesExcluded] = useState(true);
-  const [liveBurn, setLiveBurn] = useState<number | null>(null);
-  const [liveTier, setLiveTier] = useState<number | null | undefined>(undefined);
+  const [liveSli, setLiveSli] = useState<SLISummary | null>(null);
   const [recomputing, setRecomputing] = useState(false);
 
-  const sli = incident.sli_summary;
-  const shownBurn = liveBurn ?? sli.burn_rate_5m_single;
-  const shownTier = liveTier !== undefined ? liveTier : sli.active_tier;
+  const sli = liveSli ?? incident.sli_summary;
+  const shownBurn = sli.burn_rate_5m_single;
+  const shownTier = sli.active_tier;
+  const shortFiredTier = sli.tier_evaluations?.find((t) => t.short_burn >= t.threshold) ?? null;
+  const remainingPct = Math.max(
+    0,
+    liveSli ? (1.0 - liveSli.budget_consumed_ratio) * 100 : incident.error_budget_remaining * 100,
+  );
   const internalPct = Math.min(100, sli.internal_error_rate * 100);
   const uvPct = Math.min(100, sli.user_visible_error_rate * 100);
 
-  async function recomputeSlo(nextObjective: number, cEx: boolean, lEx: boolean, rEx: boolean) {
+  async function recomputeSlo(
+    nextObjective: number,
+    nextLookback: string,
+    cEx: boolean,
+    lEx: boolean,
+    rEx: boolean,
+  ) {
     setRecomputing(true);
     try {
       await apiFetch(`/api/v1/slo/${incident.service_id}`, {
         method: "PATCH",
         body: JSON.stringify({
           objective: nextObjective,
-          lookback_mode: "steady_state_projection",
+          lookback_mode: nextLookback,
           exclusions: {
             "canary-route": cEx,
             "mesh-local-rate-limit": lEx,
@@ -45,16 +58,18 @@ export function SliMetricsPanel({
         }),
       });
       const sloData = await apiFetch<{
-        services: Record<string, { sli_requests?: { burn_rate_5m_single: number; active_tier: number | null }; sli_metrics: { burn_rate_5m_single: number; active_tier: number | null } }>;
+        services: Record<string, { sli_requests?: SLISummary; sli_metrics: SLISummary }>;
       }>(`/api/v1/slo?dataset_id=${encodeURIComponent(incident.dataset_id)}`);
       const svcSlo = sloData.services[incident.service_id];
-      const activeSli = svcSlo?.sli_requests ?? svcSlo?.sli_metrics;
+      const activeSli = svcSlo?.sli_requests ?? svcSlo?.sli_metrics ?? null;
       if (activeSli) {
-        setLiveBurn(activeSli.burn_rate_5m_single);
-        setLiveTier(activeSli.active_tier);
+        setLiveSli(activeSli);
       }
       await onReloadIncident();
-      setBanner("info", `Recomputed SLO at ${(nextObjective * 100).toFixed(1)}% without re-ingesting telemetry.`);
+      setBanner(
+        "info",
+        `Recomputed SLO (${(nextObjective * 100).toFixed(1)}%, ${nextLookback}) without re-ingesting telemetry.`,
+      );
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "SLO recompute failed";
       setBanner("error", msg);
@@ -70,7 +85,7 @@ export function SliMetricsPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-emerald-700" />
-          <h2 className="text-sm font-bold text-slate-900">SLO Burn & User-Visible vs Internal Telemetry</h2>
+          <h2 className="text-sm font-bold text-slate-900">SLO Burn &amp; User-Visible vs Internal Telemetry</h2>
         </div>
         <ProvenanceBadge origin={incident.origin_badge} />
       </div>
@@ -83,7 +98,7 @@ export function SliMetricsPanel({
             {(sli.user_visible_error_rate * 100).toFixed(2)}%
           </div>
           <div className="font-mono text-[10px] text-slate-500">
-            {sli.kept_errors}/{sli.kept_requests} reqs
+            {sli.user_visible_errors}/{sli.user_visible_total} reqs
           </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -100,17 +115,21 @@ export function SliMetricsPanel({
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-rose-700">
             {shownBurn.toFixed(1)}x
           </div>
-          <div className="font-mono text-[10px] text-slate-500">
-            {shownTier ? `Tier ${shownTier} Triggered` : "No paging tier"}
+          <div className="font-mono text-[10px] text-slate-600">
+            {shownTier
+              ? `Tier ${shownTier} Triggered (Dual-Window)`
+              : shortFiredTier
+                ? `Tier ${shortFiredTier.tier} (Short) · 1h clean`
+                : "No paging tier"}
           </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <div className="text-[11px] font-medium text-slate-500">P99 Latency & Budget</div>
+          <div className="text-[11px] font-medium text-slate-500">P99 Latency &amp; Budget</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-900">
             {sli.p99_latency_ms.toFixed(0)} ms
           </div>
-          <div className="font-mono text-[10px] text-emerald-700">
-            Remaining {(incident.error_budget_remaining * 100).toFixed(2)}%
+          <div className="font-mono text-[10px] font-semibold text-emerald-700">
+            {remainingPct.toFixed(2)}% remaining
           </div>
         </div>
       </div>
@@ -133,7 +152,7 @@ export function SliMetricsPanel({
         </div>
       </div>
 
-      {/* Live Transaction Tracking (if simulation / tx metadata exists) */}
+      {/* Live Transaction Tracking */}
       {tx && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-2">
           <div className="flex items-center justify-between">
@@ -164,14 +183,14 @@ export function SliMetricsPanel({
         </div>
       )}
 
-      {/* Interactive Live SLO Objective & Exclusions Recompute */}
+      {/* Interactive Live SLO Objective, Lookback (Errata #5) & Exclusions Recompute */}
       <div className="rounded-lg border border-slate-200 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
             <SlidersHorizontal className="h-3.5 w-3.5 text-slate-600" />
             Live SLO Recompute (No Re-Ingest)
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {[0.999, 0.99].map((obj) => (
               <button
                 key={obj}
@@ -179,7 +198,7 @@ export function SliMetricsPanel({
                 disabled={recomputing}
                 onClick={() => {
                   setObjective(obj);
-                  void recomputeSlo(obj, canaryExcluded, limiterExcluded, retriesExcluded);
+                  void recomputeSlo(obj, lookbackMode, canaryExcluded, limiterExcluded, retriesExcluded);
                 }}
                 className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
                   objective === obj
@@ -190,10 +209,24 @@ export function SliMetricsPanel({
                 SLO {(obj * 100).toFixed(1)}%
               </button>
             ))}
+            <select
+              aria-label="Lookback Assumption"
+              value={lookbackMode}
+              disabled={recomputing}
+              onChange={(e) => {
+                const nextLb = e.target.value;
+                setLookbackMode(nextLb);
+                void recomputeSlo(objective, nextLb, canaryExcluded, limiterExcluded, retriesExcluded);
+              }}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700"
+            >
+              <option value="clean_prior_history">clean_prior_history (Errata #5)</option>
+              <option value="steady_state_projection">steady_state_projection (142x)</option>
+            </select>
             <button
               type="button"
               disabled={recomputing}
-              onClick={() => void recomputeSlo(objective, canaryExcluded, limiterExcluded, retriesExcluded)}
+              onClick={() => void recomputeSlo(objective, lookbackMode, canaryExcluded, limiterExcluded, retriesExcluded)}
               className="flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
             >
               <RefreshCw className={`h-3 w-3 ${recomputing ? "animate-spin" : ""}`} />
@@ -210,7 +243,7 @@ export function SliMetricsPanel({
               onChange={(e) => {
                 const v = e.target.checked;
                 setCanaryExcluded(v);
-                void recomputeSlo(objective, v, limiterExcluded, retriesExcluded);
+                void recomputeSlo(objective, lookbackMode, v, limiterExcluded, retriesExcluded);
               }}
             />
             Exclude canary-route
@@ -222,7 +255,7 @@ export function SliMetricsPanel({
               onChange={(e) => {
                 const v = e.target.checked;
                 setLimiterExcluded(v);
-                void recomputeSlo(objective, canaryExcluded, v, retriesExcluded);
+                void recomputeSlo(objective, lookbackMode, canaryExcluded, v, retriesExcluded);
               }}
             />
             Exclude mesh-local-rate-limit
@@ -234,7 +267,7 @@ export function SliMetricsPanel({
               onChange={(e) => {
                 const v = e.target.checked;
                 setRetriesExcluded(v);
-                void recomputeSlo(objective, canaryExcluded, limiterExcluded, v);
+                void recomputeSlo(objective, lookbackMode, canaryExcluded, limiterExcluded, v);
               }}
             />
             Deduplicate retries

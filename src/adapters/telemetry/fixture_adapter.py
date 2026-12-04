@@ -40,7 +40,24 @@ class FixtureTelemetryRepository:
         self._changes: dict[str, list[ChangeEvent]] = {}
 
     def get_dataset_meta(self, dataset_id: str) -> dict[str, Any] | None:
-        return self._datasets.get(dataset_id)
+        meta = self._datasets.get(dataset_id)
+        if meta is not None:
+            return meta
+        # Auto-rehydrate deterministic fixture dataset IDs across HA replicas or restarts
+        try:
+            if dataset_id.startswith("variant-"):
+                return self.load_scenario("I", variant=dataset_id.removeprefix("variant-"), dataset_id=dataset_id)
+            if dataset_id.startswith("scenario-"):
+                tail = dataset_id.removeprefix("scenario-")
+                if "-" in tail:
+                    scen, mode = tail.split("-", 1)
+                    if mode in ("corrected", "raw", "part1", "live"):
+                        return self.load_scenario(scen, reading_mode=mode, dataset_id=dataset_id)
+                elif len(tail) == 1:
+                    return self.load_scenario(tail, dataset_id=dataset_id)
+        except FileNotFoundError:
+            return None
+        return None
 
     def list_datasets(self) -> list[dict[str, Any]]:
         return list(self._datasets.values())
@@ -249,14 +266,17 @@ class FixtureTelemetryRepository:
         return meta
 
     def list_requests(self, dataset_id: str, service_id: str) -> list[RequestObservation]:
+        self.get_dataset_meta(dataset_id)
         return [r for r in self._requests.get(dataset_id, {}).values() if r.service_id == service_id]
 
     def list_metrics(self, dataset_id: str, service_id: str | None = None) -> list[MetricSeries]:
+        self.get_dataset_meta(dataset_id)
         return list(self._metrics.get(dataset_id, {}).values())
 
     def list_logs(
         self, dataset_id: str, service_id: str | None = None, trace_id: str | None = None
     ) -> list[LogLine]:
+        self.get_dataset_meta(dataset_id)
         logs = list(self._logs.get(dataset_id, {}).values())
         if service_id:
             logs = [lg for lg in logs if lg.service_id == service_id]
@@ -267,6 +287,7 @@ class FixtureTelemetryRepository:
     def list_spans(
         self, dataset_id: str, service_id: str | None = None, trace_id: str | None = None
     ) -> list[TraceSpan]:
+        self.get_dataset_meta(dataset_id)
         spans = list(self._spans.get(dataset_id, {}).values())
         if service_id:
             spans = [sp for sp in spans if sp.service_id == service_id]
@@ -279,4 +300,5 @@ class FixtureTelemetryRepository:
         dataset_id: str,
         sources: tuple[str, ...] = ("git", "gitops", "k8s_audit", "feature_flag"),
     ) -> list[ChangeEvent]:
+        self.get_dataset_meta(dataset_id)
         return [c for c in self._changes.get(dataset_id, []) if c.source in sources]

@@ -255,6 +255,7 @@ export function OpsWorkspace() {
               </div>
 
               <SliMetricsPanel
+                key={`sli-${activeIncident.id}`}
                 incident={activeIncident}
                 onReloadIncident={async () => {
                   await refreshAll();

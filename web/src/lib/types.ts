@@ -39,26 +39,35 @@ export interface DatasetSummary {
 export interface SLISummary {
   dataset_id: string;
   service_id: string;
-  raw_requests: number;
+  lookback_mode: string;
+  budgeting_method: string;
+  objective: number;
+  raw_total: number;
   raw_errors: number;
-  kept_requests: number;
-  kept_errors: number;
+  user_visible_total: number;
+  user_visible_errors: number;
   internal_error_rate: number;
   user_visible_error_rate: number;
   amplification_factor: number;
   load_amplification: number;
   burn_rate_5m_single: number;
+  burn_rate_long: number;
+  burn_rate_short: number;
   budget_consumed_ratio: number;
+  budget_remaining_ratio: number;
   p99_latency_ms: number;
   active_tier: number | null;
   low_traffic_suppressed?: boolean;
-  merchant_breaches?: Record<string, number>;
+  merchant_breaches?: Record<string, unknown>;
   tier_evaluations?: Array<{
     tier: number;
-    burn_rate: number;
+    threshold: number;
+    long_minutes: number;
+    short_minutes: number;
+    long_burn: number;
+    short_burn: number;
     triggered: boolean;
-    short_window_burn: number;
-    long_window_burn: number;
+    action: string;
   }>;
 }
 

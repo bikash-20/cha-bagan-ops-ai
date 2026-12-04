@@ -3,7 +3,7 @@
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Cpu, Flame, Leaf, OctagonAlert, ShieldCheck, UserCheck } from "lucide-react";
+import { Activity, Cpu, Flame, Leaf, OctagonAlert, Server, ShieldCheck, UserCheck } from "lucide-react";
 import { useOps } from "@/components/OpsContext";
 
 export function TopNav() {
@@ -25,6 +25,7 @@ export function TopNav() {
     { href: "/", label: "Overview", icon: Leaf },
     { href: "/ops", label: "Operations Dashboard", icon: Activity },
     { href: "/simulate", label: "Fault Injection Console", icon: Flame },
+    { href: "/admin", label: "Admin & Alerts", icon: Server },
   ];
 
   const ollamaUp = reasoningStatus?.providers?.ollama?.reachable ?? false;
