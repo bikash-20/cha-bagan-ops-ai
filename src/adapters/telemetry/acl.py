@@ -231,14 +231,21 @@ def parse_otlp_payload(
     for rs in raw_batches:
         res_attrs = normalize_otlp_attributes(rs.get("resource", {}).get("attributes", []))
         svc = str(res_attrs.get("service.name", "unknown"))
-        for sl in rs.get("scopeSpans", []):
+        for sl in rs.get("scopeSpans") or rs.get("instrumentationLibrarySpans") or []:
             for sp in sl.get("spans", []):
                 s_idx += 1
                 attrs = normalize_otlp_attributes(sp.get("attributes", []))
                 start_ns = int(sp["startTimeUnixNano"])
                 end_ns = int(sp["endTimeUnixNano"])
-                kind = {2: "SERVER", 3: "CLIENT"}.get(int(sp.get("kind", 1)), "INTERNAL")
-                status = "ERROR" if sp.get("status", {}).get("code") == 2 else "OK"
+                raw_kind = sp.get("kind", 1)
+                kind = {
+                    2: "SERVER",
+                    3: "CLIENT",
+                    "SPAN_KIND_SERVER": "SERVER",
+                    "SPAN_KIND_CLIENT": "CLIENT",
+                }.get(raw_kind, "INTERNAL")
+                raw_code = sp.get("status", {}).get("code")
+                status = "ERROR" if raw_code in (2, "STATUS_CODE_ERROR") else "OK"
                 sid = f"OSPN-{s_idx:03d}"
                 obs_key = compute_obs_key("otlp_span", svc, str(start_ns), sp["traceId"] + sp["spanId"])
                 spans.append(

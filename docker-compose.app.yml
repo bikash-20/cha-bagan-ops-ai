@@ -27,6 +27,10 @@ services:
       INSTANCE_ID: api-1
       DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
       OLLAMA_ENDPOINT: http://host.docker.internal:11434
+      PROMETHEUS_URL: http://host.docker.internal:9090
+      LOKI_URL: http://host.docker.internal:3100
+      TEMPO_URL: http://host.docker.internal:3200
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:4318
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       XAI_API_KEY: ${XAI_API_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -42,6 +46,10 @@ services:
       INSTANCE_ID: api-2
       DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
       OLLAMA_ENDPOINT: http://host.docker.internal:11434
+      PROMETHEUS_URL: http://host.docker.internal:9090
+      LOKI_URL: http://host.docker.internal:3100
+      TEMPO_URL: http://host.docker.internal:3200
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:4318
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       XAI_API_KEY: ${XAI_API_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]

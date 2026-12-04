@@ -235,3 +235,35 @@ def test_live_adapter_circuit_breaker_handles_collector_or_backend_outage() -> N
     assert prom.list_metrics("live-otlp", "payments-api") == []
     assert breaker.is_open is True
     assert prom.degraded_reason is not None
+
+
+def test_acl_normalizes_live_tempo_batches_string_kinds_and_status() -> None:
+    from adapters.telemetry.acl import parse_otlp_payload
+
+    payload = {
+        "batches": [
+            {
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "payments-api"}}]},
+                "instrumentationLibrarySpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "deadbeef01",
+                                "spanId": "span01",
+                                "kind": "SPAN_KIND_CLIENT",
+                                "startTimeUnixNano": "1733300000000000000",
+                                "endTimeUnixNano": "1733300000025000000",
+                                "status": {"code": "STATUS_CODE_ERROR"},
+                                "attributes": [{"key": "http.status_code", "value": {"intValue": "503"}}],
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    _, spans = parse_otlp_payload(payload, {})
+    assert len(spans) == 1
+    assert spans[0][1].span_kind == "CLIENT"
+    assert spans[0][1].status_code == "ERROR"
+    assert spans[0][1].attributes["http.response.status_code"] == 503
