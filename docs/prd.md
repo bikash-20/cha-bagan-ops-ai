@@ -2,8 +2,16 @@
 
 **Product:** Agentic AI Incident Commander for Kolapata Pay Service Mesh  
 **Track:** Agentic AI & Autonomous Systems (FinTech) · AI Builders Hackathon 2026 Grand Finale  
-**Authoritative Spec Sources:** [`problem.md`](problem.md) (Sections 1–21, Appendices A–D) & [`CONTEXT.md`](CONTEXT.md)  
+**Reference Sources:** Challenge statement (Sections 1–21, Appendices A–D; not included in this repository) & [`CONTEXT.md`](../CONTEXT.md)
 **Timezone Standard:** Store canonical `UTC`; display all timestamps in Bangladesh Standard Time (`UTC+6`).
+
+> **Implementation status:** This document captures product requirements, not a
+> claim that every target capability is production-ready. The current implemented
+> routes, runtime topology, model limitations, and verification suites are
+> summarized in [`architecture.md`](architecture.md),
+> [`ml-experiments.md`](ml-experiments.md), and [`test-matrix.md`](test-matrix.md).
+> In particular, synthetic-trained ML is advisory-only; its scores are not measured
+> production accuracy.
 
 ---
 
@@ -32,6 +40,7 @@ Kolapata Pay operates 22 microservices (8 challenge services in scope, 14 backgr
 *Note:* All 6 personas are seeded in DB/JWT. The UI exposes a **primary 2-role quick toggle** between **`SRE_ONCALL`** (`nadia.islam@kolapata.example` — full incident triage, L2 approval, verification & closure) and **`SERVICE_OWNER`** (`farhana.akter@kolapata.example`, `TEAM-LEDGER` — attribution review/correction only, visibly blocked with `403` on global closure or Kill Switch), plus a secondary full-persona switcher including `PLATFORM_ADMIN`, `PLATFORM_ENGINEER`, `TEAM-PAYMENTS`, and `ENGINEERING_MANAGER`.
 
 ### Proposed Extensions Integrated Cleanly (Shared Backend/DB, Zero Architecture Churn)
+- **Operator / Observer Demo (`/demo`):** `SRE_ONCALL` submits bounded synthetic telemetry to the backend; the existing read-only `ENGINEERING_MANAGER` persona inspects the resulting incident and run history. The backend derives severity from observations; the form does not accept a user-selected severity.
 - **Fault Injection / Simulation Interface (`/simulate`):** Controlled fault injector targeting any service or merchant (`100%` error rate, increased latency, service outage, transaction processing failures) with live `pending / stuck / failed` transaction counters. Every injected dataset/sample is strictly stamped **`[SIMULATED]`** (`telemetry_origin = "simulated"`) and isolated from live **`[MEASURED]`** (`telemetry_origin = "measured"`) production streams.
 - **Operations Dashboard (`/ops`):** Real-time incident lifecycle, affected services & merchants, live `pending / stuck / failed / recovered` transaction trackers, latency/error/error-budget charts, attribution evidence, and agent decisions.
 - **Remediation Impact Simulator (P1 Stretch):** Lightweight deterministic pre-approval estimator inside `domain_core/saga/` predicting latency delta, error budget recovery, affected services, recoverable transaction count, and controller/side-effect risks — strictly labelled **`[SIMULATED ESTIMATE]`** vs **`[MEASURED]`**.
@@ -41,7 +50,7 @@ Kolapata Pay operates 22 microservices (8 challenge services in scope, 14 backgr
 ## 3. Functional Requirements (`R1–R17`)
 
 ### Stage 1: Collect (`R7`)
-- **FR-R7.1:** Ingest OTLP traces, OTLP logs, and Prometheus metrics via [`stack/docker-compose.yml`](../pset_final/stack/docker-compose.yml) (`otel-collector`, `prometheus`, `loki`, `tempo`).
+- **FR-R7.1:** Ingest OTLP traces, OTLP logs, and Prometheus metrics via [`stack/docker-compose.yml`](../stack/docker-compose.yml) (`otel-collector`, `prometheus`, `loki`, `tempo`).
 - **FR-R7.2:** Normalize legacy Envoy span attribute `http.status_code` into `http.response.status_code` via Anti-Corruption Layer (`otel-collector` `transform` processor + adapter boundary).
 - **FR-R7.3:** Detect and surface injected pipeline faults:
   - Broken `traceparent` / missing `parentSpanId` (Scenario `I`)
@@ -103,7 +112,7 @@ Kolapata Pay operates 22 microservices (8 challenge services in scope, 14 backgr
 - **FR-R16.1:** Enforce all **5 Guardrail Layers (`Input`, `Tool`, `Output`, `Policy`, `Budget`)** in code outside the model across `Ollama -> OpenRouter -> Grok -> Rules` and `Fault` adapters (`Q` and `R`).
 - **FR-R17.1:** Serve API via **2+ instances** behind nginx (`:8080`) with dependency-aware `/health` & `/ready`, separate `worker`, and shared PostgreSQL Outbox + Idempotency store.
 - **FR-R13.1:** Emit platform self-OTel telemetry, run internal SLO + dead-man's switch, fire/clear the 3 14B alerts, and enter labelled degraded mode when Collector/Prometheus/Loki/Tempo/LLM fails.
-- **FR-R14.1:** Compute agent calibration (`attribution_precision`, `correct_abstention_rate`, `evidence_path_validity`), generate Post-Incident Review (PIR), and apply saved `OperatorCorrection` records to improve subsequent decisions.
+- **FR-R14.1:** Record operator-reviewed attribution correctness, abstention correctness, and evidence-reference validity; report calibration rates only from explicit labels (show “Not reviewed” when no labels exist); generate a PIR; and apply a bounded, interpretable logistic ranker trained only from saved attribution corrections to later matching decisions. Synthetic fixtures are test data, never assumed ground truth.
 
 ---
 

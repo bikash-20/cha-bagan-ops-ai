@@ -49,12 +49,12 @@ export default function OverviewPage() {
             R1–R17 Verified · Hexagonal Core · 5 Code Guardrails · GitOps PR Saga
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            CHA-BAGAN OPS AI · Kolapata Pay Mesh Commander
+            Understand the outage. Act safely. Recover with confidence.
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Distinguishes true user-visible SLO burn from 3x retry amplification, ranks 4-source configuration mutations
-            by causal mechanism rather than recency, enforces 5 external guardrails outside the LLM, and coordinates
-            reversible GitOps Pull Request Sagas under explicit human RBAC control.
+            CHA-BAGAN OPS AI connects service-health signals, identifies the most likely cause, and gives operators
+            a clear next step. It separates real customer impact from misleading alerts and blocks unsafe changes
+            before a human approves the repair.
           </p>
         </div>
 
@@ -67,13 +67,23 @@ export default function OverviewPage() {
             Operations Workbench (/ops)
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
-          <Link
-            href="/simulate"
-            className="inline-flex items-center gap-2 rounded-lg border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-4 py-2.5 text-sm font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
-          >
-            <Flame className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            Fault Simulator (/simulate)
-          </Link>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              href="/simulate"
+              className="inline-flex items-center gap-2 rounded-lg border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-4 py-2.5 text-sm font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+            >
+              <Flame className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              Fault Simulator (/simulate)
+            </Link>
+            <Link
+              href="/demo"
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/60 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-950 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/50"
+            >
+              <Activity className="h-4 w-4" aria-hidden="true" />
+              End-to-End Demo
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
       </section>
 

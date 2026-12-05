@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import threading
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -180,6 +181,131 @@ class FixtureTelemetryRepository:
                 },
             }
             self._datasets[ds_id] = meta
+            return meta
+
+    def create_demo_dataset(
+        self,
+        *,
+        request_id: str,
+        service_id: str,
+        window_minutes: int,
+        request_count: int,
+        error_count: int,
+        p99_latency_ms: int,
+        response_flag: str | None = None,
+        error_message: str | None = None,
+        trace_id: str | None = None,
+        change_event: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create explicitly simulated request-level inputs for the operator demo."""
+        dataset_id = f"demo-{request_id.replace('-', '')}"
+        now = datetime.now(UTC)
+        start = now - timedelta(minutes=window_minutes)
+        duration_seconds = window_minutes * 60
+        slow_request_count = max(1, (request_count + 49) // 50)
+        fast_latency_ms = min(p99_latency_ms, 100)
+
+        requests: dict[str, RequestObservation] = {}
+        for index in range(request_count):
+            request_key = f"{request_id}-req-{index + 1}"
+            timestamp = start + timedelta(seconds=duration_seconds * index / max(request_count - 1, 1))
+            latency = (
+                p99_latency_ms
+                if index >= request_count - slow_request_count
+                else fast_latency_ms
+            )
+            requests[request_key] = RequestObservation(
+                id=request_key,
+                ts_utc=timestamp,
+                route="/demo/incident",
+                service_id=service_id,
+                outcome="error" if index < error_count else "success",
+                attempt_number=1,
+                is_canary=False,
+                mesh_rejected=False,
+                latency_ms=latency,
+                origin=TelemetryOrigin.SIMULATED,
+            )
+
+        logs: dict[str, LogLine] = {}
+        if error_message or response_flag:
+            log_id = f"{request_id}-log"
+            logs[log_id] = LogLine(
+                id=log_id,
+                ts_utc=now,
+                service_id=service_id,
+                level="error" if error_count else "info",
+                message=error_message or f"Operator supplied proxy response flag: {response_flag}",
+                trace_id=trace_id.lower() if trace_id else None,
+                request_id=request_id,
+                response_flags=response_flag,
+                attributes={"demo.synthetic": True},
+            )
+
+        spans: dict[str, TraceSpan] = {}
+        if trace_id:
+            span_id = uuid.uuid4().hex[:16]
+            spans[span_id] = TraceSpan(
+                id=f"{request_id}-span",
+                trace_id=trace_id.lower(),
+                span_id=span_id,
+                parent_span_id=None,
+                service_id=service_id,
+                span_kind="SERVER",
+                status_code="ERROR" if error_count else "OK",
+                start_ts_utc=start,
+                duration_ms=float(p99_latency_ms),
+                attributes={
+                    "demo.synthetic": True,
+                    "http.route": "/demo/incident",
+                    **({"response_flags": response_flag} if response_flag else {}),
+                },
+            )
+
+        changes: list[ChangeEvent] = []
+        if change_event:
+            changes.append(
+                ChangeEvent(
+                    id=f"{request_id}-change",
+                    source=str(change_event["source"]),
+                    occurred_at=now,
+                    object_kind=str(change_event["object_kind"]),
+                    object_name=str(change_event["object_name"]),
+                    field_path=str(change_event["field_path"]),
+                    previous_value=change_event.get("previous_value"),
+                    current_value=change_event.get("current_value"),
+                    message="Operator-supplied simulated change event",
+                    author="demo-operator",
+                )
+            )
+
+        with self._lock:
+            self._requests[dataset_id] = requests
+            self._requests_by_svc[(dataset_id, service_id)] = list(requests.values())
+            self._metrics[dataset_id] = {}
+            self._logs[dataset_id] = logs
+            self._spans[dataset_id] = spans
+            self._changes[dataset_id] = changes
+            meta = {
+                "dataset_id": dataset_id,
+                "title": f"Operator-submitted demo telemetry for {service_id}",
+                "scenario_code": "DEMO",
+                "source_kind": "demo_submission",
+                "reading_mode": "manual",
+                "origin": TelemetryOrigin.SIMULATED,
+                "origin_badge": TelemetryOrigin.SIMULATED.ui_badge,
+                "service_id": service_id,
+                "window": {"start": start.isoformat(), "end": now.isoformat()},
+                "context": {"demo_submission": True},
+                "counts": {
+                    "requests": len(requests),
+                    "metrics": 0,
+                    "logs": len(logs),
+                    "spans": len(spans),
+                    "changes": len(changes),
+                },
+            }
+            self._datasets[dataset_id] = meta
             return meta
 
     def inject_fault(

@@ -7,14 +7,14 @@ import type { IncidentRecord, PlanRecord } from "@/lib/types";
 import { useOps } from "@/components/OpsContext";
 
 const STAGES = [
-  { key: "collect", step: 1, label: "Collect", sub: "OTLP / ACL", targetId: "section-sli" },
-  { key: "observe", step: 2, label: "Observe", sub: "Dual-Path SLI", targetId: "section-sli" },
-  { key: "correlate", step: 3, label: "Correlate", sub: "M · L · T Join", targetId: "section-evidence" },
-  { key: "attribute", step: 4, label: "Attribute", sub: "4-Source Diff", targetId: "section-attribution" },
-  { key: "decide", step: 5, label: "Safety Gate", sub: "8 Guards + L1", targetId: "section-remediation" },
-  { key: "remediate", step: 6, label: "Remediate", sub: "GitOps Saga", targetId: "section-remediation" },
-  { key: "verify", step: 7, label: "Verify Split", sub: "Cause + SLI", targetId: "section-remediation" },
-  { key: "close", step: 8, label: "Close & PIR", sub: "Human Gate", targetId: "section-audit" },
+  { key: "collect", step: 1, label: "Gather facts", sub: "System + service data", targetId: "section-sli" },
+  { key: "observe", step: 2, label: "Check impact", sub: "Customer-visible health", targetId: "section-sli" },
+  { key: "correlate", step: 3, label: "Compare signals", sub: "Logs + metrics + traces", targetId: "section-evidence" },
+  { key: "attribute", step: 4, label: "Find likely cause", sub: "Configuration history", targetId: "section-attribution" },
+  { key: "decide", step: 5, label: "Safety check", sub: "Human approval gates", targetId: "section-remediation" },
+  { key: "remediate", step: 6, label: "Apply repair", sub: "Review before execution", targetId: "section-remediation" },
+  { key: "verify", step: 7, label: "Confirm recovery", sub: "Cause + customer health", targetId: "section-remediation" },
+  { key: "close", step: 8, label: "Close & report", sub: "Human sign-off", targetId: "section-audit" },
 ];
 
 function formatBst(iso: string | undefined): string {
@@ -248,7 +248,7 @@ export function IncidentLifecycleStepper({
             <span className="text-slate-700 dark:text-slate-300">{guideDetail}</span>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {quickCtaLabel && (
             <button
               type="button"

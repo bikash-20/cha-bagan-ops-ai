@@ -336,6 +336,21 @@ CREATE TABLE IF NOT EXISTS operator_corrections (
 );
 CREATE INDEX IF NOT EXISTS idx_corrections_sig ON operator_corrections (signal_signature, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS learning_feedback (
+    feedback_id          TEXT PRIMARY KEY,
+    incident_id          TEXT NOT NULL REFERENCES incidents(id),
+    service_id           TEXT NOT NULL,
+    signal_signature     TEXT NOT NULL,
+    attribution_correct BOOLEAN,
+    correct_abstention  BOOLEAN,
+    evidence_path_valid BOOLEAN,
+    correction_id        TEXT,
+    feedback_json        JSONB NOT NULL,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_learning_feedback_signature
+    ON learning_feedback (signal_signature, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS platform_alerts (
     alert_id        TEXT PRIMARY KEY,
     alert_name      TEXT NOT NULL CHECK (alert_name IN ('SLOBurnThresholdExceeded', 'WorkerStalledOrQueueBacklog', 'GitOpsSelfHealContention', 'TelemetryScrapeGapNoData')),

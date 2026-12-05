@@ -465,6 +465,48 @@ export function OpsWorkspace() {
                 </div>
               </div>
 
+              <section
+                aria-label="Plain-language incident summary"
+                className="grid grid-cols-1 gap-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/25 p-4 md:grid-cols-3"
+              >
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+                    What is happening
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                    {activeIncident.incident_recommended
+                      ? `${activeIncident.service_id} is showing a service problem that may be visible to customers.`
+                      : `${activeIncident.service_id} has an anomaly, but the customer-facing service level is not currently confirmed as breached.`}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+                    What we think is responsible
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                    {activeIncident.attributed_cause
+                      ? `${activeIncident.attributed_cause.object_kind} ${activeIncident.attributed_cause.object_name} changed ${activeIncident.attributed_cause.field_path}.`
+                      : "The system does not have enough corroborated evidence to name a cause safely."}
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+                    Recommended next step
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                    {activeIncident.status === "NEEDS_REVIEW"
+                      ? "Review the evidence gaps and confirm or correct the likely cause."
+                      : activeIncident.status === "AWAITING_APPROVAL"
+                        ? "Review the proposed repair, its safety checks, and approve only if the impact is acceptable."
+                        : activeIncident.status === "VERIFYING"
+                          ? "Confirm that both the underlying cause and customer-visible symptoms have recovered."
+                          : activeIncident.status === "RESOLVED"
+                            ? "The incident is resolved. Review and keep the final report."
+                            : "Continue through the next highlighted lifecycle step below."}
+                  </p>
+                </div>
+              </section>
+
               <IncidentLifecycleStepper
                 incident={activeIncident}
                 onUpdated={async (updated) => {

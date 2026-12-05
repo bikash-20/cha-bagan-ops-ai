@@ -154,6 +154,7 @@ interface OpsContextValue {
   commandOpen: boolean;
   setCommandOpen: (open: boolean) => void;
   switchPersona: (personaId: string) => Promise<void>;
+  switchPersonaWithToken: (personaId: string) => Promise<string | null>;
   toggleKillSwitch: (enabled: boolean) => Promise<void>;
   refreshAll: () => Promise<void>;
   runDemoPreset: (preset: DemoPreset) => Promise<IncidentRecord | null>;
@@ -176,9 +177,9 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
   const [sseConnected, setSseConnected] = useState(false);
   const [degradedDeps, setDegradedDeps] = useState<string[]>([]);
   const [backendReachable, setBackendReachable] = useState(true);
-  const [browserOffline, setBrowserOffline] = useState<boolean>(() =>
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
-  );
+  // Keep SSR and the initial hydration render identical; the effect below
+  // immediately applies the real browser connectivity state after hydration.
+  const [browserOffline, setBrowserOffline] = useState(false);
   const [usingCachedSnapshot, setUsingCachedSnapshot] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
@@ -294,7 +295,7 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pushToast]);
 
-  const switchPersona = useCallback(
+  const switchPersonaWithToken = useCallback(
     async (personaId: string) => {
       try {
         const res = await apiFetch<{ access_token: string; user: Persona }>("/api/v1/auth/demo-switch", {
@@ -307,12 +308,21 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
         setReauthOpen(false);
         setForbiddenNotice(null);
         pushToast("info", `Switched to ${res.user.display_name} (${res.user.role})`);
+        return res.access_token;
       } catch (err) {
         const msg = err instanceof ApiError ? `${err.code}: ${err.message}` : "Failed to switch persona";
         setBannerMessage({ kind: "error", text: msg });
+        return null;
       }
     },
     [pushToast],
+  );
+
+  const switchPersona = useCallback(
+    async (personaId: string) => {
+      await switchPersonaWithToken(personaId);
+    },
+    [switchPersonaWithToken],
   );
 
   const loginWithCredentials = useCallback(
@@ -557,6 +567,7 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
         commandOpen,
         setCommandOpen,
         switchPersona,
+        switchPersonaWithToken,
         toggleKillSwitch,
         refreshAll,
         runDemoPreset,

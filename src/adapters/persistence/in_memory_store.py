@@ -21,6 +21,7 @@ class InMemoryAuditStore:
         self.idempotency: dict[str, dict[str, Any]] = {}
         self.trajectories: dict[str, list[TrajectoryStep]] = {}
         self.corrections: list[dict[str, Any]] = []
+        self.learning_feedback: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.worker_heartbeats: dict[str, dict[str, Any]] = {}
         self.alerts: dict[str, dict[str, Any]] = {}
@@ -69,6 +70,14 @@ class InMemoryAuditStore:
     def add_correction(self, correction: dict[str, Any]) -> None:
         with self._lock:
             self.corrections.append(copy.deepcopy(correction))
+
+    def list_learning_feedback(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self.learning_feedback)
+
+    def add_learning_feedback(self, feedback: dict[str, Any]) -> None:
+        with self._lock:
+            self.learning_feedback.append(copy.deepcopy(feedback))
 
     def save_incident(self, incident: dict[str, Any]) -> None:
         with self._lock:

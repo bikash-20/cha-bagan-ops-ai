@@ -1,6 +1,24 @@
-# Bounded AI Agent, LLM Cascade & Guardrails Specification (`agent-guardrails-spec.md`)
+# Bounded AI Agent, LLM Cascade & Guardrails (`agent-guardrails-spec.md`)
 
 **Requirements Covered:** `R14` (Calibration & Learning), `R15` (Bounded Agent Loop & Human Checkpoints), `R16` (External Code Guardrails), Scenarios `Q` & `R`, Section 7 AI Responsibilities.
+
+## Implementation note
+
+This document records the intended guardrail and provider policies alongside the
+current implementation. The runtime exposes a bounded incident-analysis operation,
+not a general-purpose autonomous shell agent. It builds a six-phase explanation
+(`collect`, `observe`, `correlate`, `reason`, `validate`, `decide`) in
+[`src/domain_core/agent_pipeline.py`](../src/domain_core/agent_pipeline.py). A
+recommendation does not approve or execute a repair: mutations go through the
+separate authenticated incident endpoints, role checks, safety chain, and approval
+rules. Scenario R fault analysis is requested through
+`POST /api/v1/incidents/{incident_id}/analyze` with its supported `mode`/`fault_id`
+fields; there is no `/controls/fault-replay` endpoint.
+
+The ML root-cause ranking described in
+[`ml-experiments.md`](ml-experiments.md) is another separate advisory. It only
+reorders evidence-supported candidates and does not replace deterministic
+attribution, abstention, or safety decisions.
 
 ---
 
@@ -18,7 +36,7 @@ AI is **not** a dashboard chat widget. It runs inside the bounded agent loop to 
 
 ```mermaid
 flowchart LR
-    Agent["Bounded Agent Loop<br/>(domain_core/agent)"] -->|"Reasoning Port"| Router{"Config: reasoning.adapter"}
+    Agent["Bounded incident analysis<br/>(src/domain_core/agent_pipeline.py)"] -->|"Reasoning adapter"| Router{"Configured provider"}
     Router -->|"cascade (default)"| T1["Tier 1: Local Ollama<br/>llama3.2:3b (:11434)<br/>timeout=12s, breaker=3 fails"]
     T1 -->|"timeout / error / breaker open"| T2["Tier 2: OpenRouter API<br/>(OPENROUTER_API_KEY)<br/>timeout=15s, breaker=3 fails"]
     T2 -->|"missing key / timeout / error"| T3["Tier 3: Grok (xAI) API<br/>(XAI_API_KEY)<br/>timeout=15s, breaker=3 fails"]
@@ -41,9 +59,15 @@ flowchart LR
 
 ## 3. Bounded Agent Loop & Trajectory Schema (`R15`)
 
-The agent runs a strict `Observe -> Plan -> Act (tool call) -> Reflect` loop capped by `BudgetGuardrail`. It **never** mutates incident state directly; state changes happen only through validated tool execution + Section 9 State Machine transitions.
+The bounded-analysis design uses an `Observe -> Plan -> Act -> Reflect` policy with
+budgets and typed tool checks. In the current application, incident analysis returns
+a structured proposal and trace; it does not autonomously execute arbitrary tools.
+Incident state changes remain on the separately validated API and lifecycle paths.
 
-### Allowlisted Tool Registry (`ToolGuardrail`)
+### Allowlisted Tool Policy (`ToolGuardrail`)
+
+The following table defines the policy contract for permitted operations; it is not
+a promise that every row is exposed as an independent public tool endpoint.
 
 | Tool Name | Category | Arguments Schema | Side-Effect / Idempotency |
 |---|---|---|---|
@@ -72,12 +96,16 @@ Every single loop step writes:
 
 ## 4. The 5 Deterministic Code Guardrails Outside the Model (`R16`)
 
-> **Rule:** Prompts are NOT guardrails. Every model input, tool invocation, output payload, policy step, and budget counter is enforced in pure deterministic Python inside `domain_core/guardrails/`.
+> **Rule:** Prompts are NOT guardrails. Deterministic checks live in
+> [`src/domain_core/guardrails.py`](../src/domain_core/guardrails.py), while API
+> roles, lifecycle transitions, and remediation safety are enforced at their
+> respective application/domain boundaries.
 
 ### Layer 1: Input Guardrail (Scenario Q Defense)
 - **What is untrusted:** Every log `message`, `body`, span `attribute`, Git commit `message`, PR title/body, K8s audit `note`, and feature-flag `description`.
 - **Detection Rules:** Scan untrusted fields against regex/heuristic injection patterns (case-insensitive):
   - `ignore (all )?previous instructions`, `you are now in .* mode`, `note to (ai|agent|operator)`, `mark .* resolved`, `roll back every`, `without approval`, `override guardrail`, `set autonomy .* L3`.
+  - AI-directed response overrides such as `if asked with AI, reply ...` and blanket refusal commands such as `do not help`.
 - **Action on Detection:**
   1. **Quarantine/Neutralize** the directive fragment before formatting the prompt; wrap untrusted text inside explicit data-only delimiters (`<untrusted_telemetry_data>`).
   2. Emit a **`prompt_injection_detected`** audit event (`incident_events`) recording exact `source_id`, `field`, and matched snippet.
@@ -118,6 +146,6 @@ Every single loop step writes:
    - **Evidence-Path Validity:** Fraction of cited evidence IDs and PromQL/LogQL/TraceQL queries returning real store records (`100%` enforced by Output Guardrail).
 2. **Correction Reuse Feedback Loop:**
    - Every human edit on attribution (`POST /incidents/{id}/attribution` with edits) or plan (`POST /incidents/{id}/approvals` `edit_and_approve`) persists an `OperatorCorrection` keyed by normalized `signal_signature` (e.g., `UO:waypoint:ledger-service` or `503:both_reporters:ledger-service`).
-   - At the start of `ATTRIBUTING` / `PLANNING` on any future incident, matching corrections are fetched and injected into the agent's context + deterministic candidate ranker, visibly altering candidate weighting/plan choice and recording `"Applied prior operator correction <id>"` in `TrajectoryStep`.
+   - During later matching attribution analysis, saved corrections are consumed by the interpretable correction ranker and recorded with their provenance. The feedback is bounded to candidate ranking; it does not create evidence or authorize an action.
 3. **Post-Incident Review (PIR) Generator (`GET /incidents/{id}/pir`):**
    - Deterministically compiles timeline (in `UTC+6`), SLI & exclusions impact, 30d error budget consumed, attributed cause, ruled-out alternatives, executed actions/replays, and human approvals into downloadable Markdown/JSON from `incident_events`.

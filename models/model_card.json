@@ -1,0 +1,96 @@
+{
+  "training_data_origin": "SIMULATED",
+  "production_validated": false,
+  "seed": 20261205,
+  "generator": "adapters.ml.training",
+  "root_cause": {
+    "model_version": "root-cause-xgb-v1",
+    "selected_model": "xgboost",
+    "candidate_rows": 4000,
+    "incident_groups": 800,
+    "positive_candidate_rows": 800,
+    "feature_names": [
+      "mode_pool",
+      "mode_rate_limit",
+      "mode_retry",
+      "mode_outlier",
+      "mode_upstream",
+      "mode_other",
+      "candidate_pool",
+      "candidate_rate_limit",
+      "candidate_retry",
+      "candidate_outlier",
+      "candidate_upstream",
+      "candidate_other",
+      "source_git",
+      "source_gitops",
+      "source_k8s_audit",
+      "source_feature_flag",
+      "mode_candidate_match",
+      "rule_score",
+      "support_count",
+      "contradiction_count",
+      "numeric_drop",
+      "change_delta_ratio"
+    ],
+    "holdout_group_count": 200,
+    "random_forest_metrics": {
+      "average_precision": 0.9791626729692696,
+      "roc_auc": 0.99325,
+      "precision_at_0_5": 0.9313725490196079,
+      "recall_at_0_5": 0.95,
+      "threshold": 0.5,
+      "incident_groups": 200.0,
+      "top_1_accuracy": 0.965,
+      "top_3_recall": 1.0
+    },
+    "xgboost_metrics": {
+      "average_precision": 0.9799996294225933,
+      "roc_auc": 0.9920562500000001,
+      "precision_at_0_5": 0.9842105263157894,
+      "recall_at_0_5": 0.935,
+      "threshold": 0.5,
+      "incident_groups": 200.0,
+      "top_1_accuracy": 0.965,
+      "top_3_recall": 1.0
+    }
+  },
+  "failure_prediction": {
+    "model_version": "failure-xgb-15m-v1",
+    "model": "XGBoost",
+    "horizon_minutes": 15,
+    "service_groups": 240,
+    "window_rows": 10560,
+    "positive_windows": 2577,
+    "feature_names": [
+      "p99_latency_ms",
+      "p99_delta_5m",
+      "error_rate_pct",
+      "error_delta_5m",
+      "cpu_pct",
+      "cpu_delta_5m",
+      "memory_pct",
+      "memory_delta_5m",
+      "traffic_growth_pct",
+      "retry_rate_pct"
+    ],
+    "holdout_group_count": 60,
+    "metrics": {
+      "average_precision": 0.9954225221569384,
+      "roc_auc": 0.9991906933024106,
+      "precision_at_0_5": 0.9481132075471698,
+      "recall_at_0_5": 0.9852941176470589,
+      "threshold": 0.5
+    }
+  },
+  "lstm": {
+    "status": "deferred",
+    "reason": "No independently labelled real sequential incident history is available; synthetic-only LSTM results would not establish production value."
+  },
+  "limitations": [
+    "All training and holdout rows are generated and labelled synthetically.",
+    "Metrics describe a synthetic holdout only and must not be interpreted as production accuracy.",
+    "Root-cause ML is advisory and only reorders candidates already produced from correlated change evidence.",
+    "Failure predictions are advisory and do not trigger remediation."
+  ]
+}

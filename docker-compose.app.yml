@@ -19,6 +19,16 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api-1:
     build: .
     restart: unless-stopped
@@ -26,6 +36,7 @@ services:
     environment:
       INSTANCE_ID: api-1
       DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
+      REDIS_URL: redis://redis:6379/0
       OLLAMA_ENDPOINT: http://host.docker.internal:11434
       PROMETHEUS_URL: http://host.docker.internal:9090
       LOKI_URL: http://host.docker.internal:3100
@@ -37,6 +48,7 @@ services:
     ports: ["${API1_HOST_PORT:-8001}:8001"]
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_started }
 
   api-2:
     build: .
@@ -45,6 +57,7 @@ services:
     environment:
       INSTANCE_ID: api-2
       DATABASE_URL: postgresql://${POSTGRES_USER:-cha_bagan}:${POSTGRES_PASSWORD:-cha_bagan}@postgres:5432/${POSTGRES_DB:-cha_bagan_ops}
+      REDIS_URL: redis://redis:6379/0
       OLLAMA_ENDPOINT: http://host.docker.internal:11434
       PROMETHEUS_URL: http://host.docker.internal:9090
       LOKI_URL: http://host.docker.internal:3100
@@ -56,6 +69,7 @@ services:
     ports: ["${API2_HOST_PORT:-8002}:8002"]
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_started }
 
   worker:
     build: .
@@ -72,11 +86,11 @@ services:
       postgres: { condition: service_healthy }
 
   lb:
-    image: nginx:1.27.2-alpine
+    image: nginx:1.27.5-alpine
     restart: unless-stopped
     volumes: ["./stack/lb/nginx-compose.conf:/etc/nginx/nginx.conf:ro"]
     extra_hosts: ["host.docker.internal:host-gateway"]
-    ports: ["8080:8080"]
+    ports: ["${LB_HOST_PORT:-8080}:8080"]
     depends_on: [api-1, api-2]
 
   web:

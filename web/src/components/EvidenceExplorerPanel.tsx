@@ -156,7 +156,7 @@ export function EvidenceExplorerPanel({ incident }: { incident: IncidentRecord }
       {!loading && tab === "correlated" && (
         <div className="space-y-3">
           <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-            {corr.evidence_items.map((ev) => {
+            {corr.evidence_items.map((ev, idx) => {
               const sig = (ev.signal_type ?? ev.kind ?? "signal").toUpperCase();
               const badgeColor =
                 sig === "METRIC"
@@ -165,7 +165,7 @@ export function EvidenceExplorerPanel({ incident }: { incident: IncidentRecord }
                     ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"
                     : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30";
               return (
-                <div key={ev.id} className="p-2.5 text-xs flex flex-wrap items-start justify-between gap-2">
+                <div key={`${ev.id}-${idx}`} className="p-2.5 text-xs flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-0.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${badgeColor}`}>

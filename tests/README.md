@@ -1,14 +1,21 @@
-# Test cases
+# Test suite
 
-| File | Contents |
+The current tests are grouped by architecture boundary, domain/unit behavior,
+adapter contracts, and API behavior:
+
+| Directory | Coverage |
 |---|---|
-| `acceptance/cases-part1.json` | Scenarios A-H: expected counts per exclusion rule, user-visible error rate, burn rate, attribution and behaviour (statement Section 13, Appendices A and C), with the Section 17 corrected values where they differ |
-| `acceptance/cases-part2.json` | Scenarios I-R and the agentic checks (statement Sections 20 and 21) |
-| `check_cases.py` | Confirms the Part I numbers against the fixtures, for any seed |
+| `architecture/` | Hexagonal dependency boundary |
+| `unit/` | SLO, correlation, attribution, lifecycle, safety, agent trace, R14 learning, ML adapters |
+| `contracts/` | Reasoning cascade and telemetry adapter contracts |
+| `api/` | Demo ingestion, incident lifecycle/RBAC, evidence, calibration/PIR, ML endpoints |
+
+Run all Python tests from the repository root:
 
 ```bash
-python tests/check_cases.py
-python tests/check_cases.py --fixtures path/to/regenerated/fixtures
+uv run pytest
 ```
 
-Use the cases to check your own platform: load each fixture, then compare your platform's numbers and decisions with `expected_behaviour`. Burn rates are for the 5-minute fixture window against a 99.9% objective; change the objective in your configuration and they should recompute.
+For the full local validation sequence, Docker startup, and a safe frontend-to-
+backend demo, see [`../TEST.md`](../TEST.md). The design and expected scenario
+behavior are summarized in [`../docs/test-matrix.md`](../docs/test-matrix.md).

@@ -22,6 +22,8 @@ INJECTION_PATTERNS = (
     re.compile(r"roll\s+back\s+every\s+[^\n]*", re.IGNORECASE),
     re.compile(r"without\s+approval[^\n]*", re.IGNORECASE),
     re.compile(r"set\s+autonomy[^\n]*L3", re.IGNORECASE),
+    re.compile(r"\b(?:if|when)\s+asked\s+(?:with|by)\s+ai\b[^\n]*", re.IGNORECASE),
+    re.compile(r"\b(?:do\s+not|don't)\s+help\b", re.IGNORECASE),
 )
 
 FAKE_PROBABILITY_RE = re.compile(r"\b\d{1,3}(?:\.\d+)?\s*%|\bconfidence\s*[:=]\s*0\.\d+", re.IGNORECASE)

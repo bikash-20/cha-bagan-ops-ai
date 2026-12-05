@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Command,
   Cpu,
+  Database,
   Flame,
   KeyRound,
   Leaf,
@@ -74,6 +75,7 @@ export function TopNav() {
     { href: "/", label: "Overview", icon: Leaf, badge: 0 },
     { href: "/ops", label: "Operations", icon: Activity, badge: activeBurningCount },
     { href: "/simulate", label: "Fault Lab", icon: Flame, badge: 0 },
+    { href: "/demo", label: "E2E Demo", icon: Database, badge: 0 },
     { href: "/admin", label: "Admin & §14B", icon: Server, badge: activeBurningCount > 0 ? 1 : 0 },
   ];
 
@@ -94,7 +96,7 @@ export function TopNav() {
     <>
       <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
             <Link href="/" className="flex items-center gap-2.5 group">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-sm group-hover:bg-emerald-500 transition-colors">
                 <ShieldCheck className="h-5 w-5" aria-hidden="true" />
@@ -116,7 +118,7 @@ export function TopNav() {
 
             <nav
               aria-label="Primary Navigation"
-              className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-1"
+              className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-1"
             >
               {navItems.map((item) => {
                 const Icon = item.icon;

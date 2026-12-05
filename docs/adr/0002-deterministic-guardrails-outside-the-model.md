@@ -2,7 +2,7 @@
 
 Status: accepted
 
-System prompts cannot safely constrain an LLM against untrusted telemetry prompt injections (Scenario Q) or malformed, hallucinated, out-of-policy, and looping model outputs (Scenario R), especially across heterogeneous providers (`Ollama`, `OpenRouter`, `Grok`). We decided to isolate all reasoning adapters behind an Anti-Corruption Layer and enforce five deterministic guardrail layers (`Input`, `Tool`, `Output`, `Policy`, `Budget`) in pure Python inside `domain_core/guardrails/`, completely outside the model and prompt layer.
+System prompts cannot safely constrain an LLM against untrusted telemetry prompt injections (Scenario Q) or malformed, hallucinated, out-of-policy, and looping model outputs (Scenario R), especially across heterogeneous providers (`Ollama`, `OpenRouter`, `Grok`). We decided to isolate all reasoning adapters behind an Anti-Corruption Layer and enforce five deterministic guardrail layers (`Input`, `Tool`, `Output`, `Policy`, `Budget`) in pure Python inside [`src/domain_core/guardrails.py`](../../src/domain_core/guardrails.py), completely outside the model and prompt layer.
 
 ## Considered Options
 - **Prompt-only guardrails / model self-scoring confidence:** Rejected because untrusted proxy logs and commit messages share the prompt context (`Scenario Q`) and model-stated probabilities (`"97%"`) violate Section 7's calibration rule.

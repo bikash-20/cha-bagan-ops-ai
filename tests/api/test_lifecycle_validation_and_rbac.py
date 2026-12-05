@@ -205,6 +205,11 @@ def test_scenario_g_contention_p_abstention_h_escalation_and_git_pr_adapter(tmp_
     ev_p = client.post("/api/v1/incidents/evaluate", json={"dataset_id": ds_p, "service_id": "payments-api"}).json()
     assert ev_p["incident"]["status"] == "NEEDS_REVIEW"
     assert ev_p["incident"]["severity"] == "UNATTRIBUTED"
+    assert ev_p["incident"]["attributed_cause"] is None
+    assert (
+        ev_p["incident"]["root_cause_ml_advisory"]["status"]
+        == "no_evidence_backed_candidates"
+    )
 
     # Scenario G (two controllers fight): out-of-band execution refused with 409 CONTROLLER_CONTENTION
     ds_g = client.post("/api/v1/datasets/load", json={"scenario": "G", "reading_mode": "corrected"}).json()["dataset_id"]

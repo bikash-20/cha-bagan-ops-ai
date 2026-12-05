@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Naive error dashboards confuse internal pod/canary/rate-limit/retry counts with user-visible reliability (`Decision 1`) and use inconsistent Part I vs Envoy/Istio semantics (`Section 17 Errata`). We implemented a dual-path evaluator inside `domain_core/slo/` that computes identical indicators from both raw `request_observations` and Prometheus/metric series, surfaces counterfactual error rates per exclusion rule, reports Canary Health and Shed Rate separately, and enforces explicit configuration over `objective`, `budgeting_method`, and `lookback_mode`.
+Naive error dashboards confuse internal pod/canary/rate-limit/retry counts with user-visible reliability (`Decision 1`) and use inconsistent Part I vs Envoy/Istio semantics (`Section 17 Errata`). We implemented a dual-path evaluator in [`src/domain_core/slo.py`](../../src/domain_core/slo.py) that computes indicators from raw request observations and metric series, surfaces counterfactual error rates per exclusion rule, reports Canary Health and Shed Rate separately, and supports explicit `objective`, `budgeting_method`, and `lookback_mode` configuration.
 
 ## Considered Options
 - **Single-path metric-only query with hardcoded 5-minute `99.9%` threshold:** Rejected because R1 requires live recomputation from stored data on config change, dual-path verification, and explicit visibility into what each exclusion removed.

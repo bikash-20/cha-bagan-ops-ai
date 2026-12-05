@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from adapters.resilience import CircuitBreaker
+from domain_core.agent_pipeline import build_agent_pipeline_trace
 from domain_core.guardrails import (
     BudgetState,
     check_no_invented_probabilities,
@@ -389,6 +390,24 @@ class CascadeReasoningAdapter:
 
         return True, parsed, checks, "OK", "NONE", "PASSED"
 
+    def _attach_pipeline_trace(
+        self,
+        prompt_payload: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Attach a structured, auditable pipeline trace to every reasoning outcome."""
+        result = dict(result)
+        result["agent_pipeline"] = build_agent_pipeline_trace(
+            prompt_payload=prompt_payload,
+            cascade_attempts=list(result.get("cascade_attempts", [])),
+            guardrail_checks=list(result.get("guardrail_checks", [])),
+            structured_proposal=result.get("structured_proposal"),
+            provider_used=str(result.get("provider_used", "rules")),
+            blocked_by_guardrails=bool(result.get("blocked_by_guardrails", False)),
+            origin_badge=str(result.get("origin_badge") or prompt_payload.get("origin_badge") or "SIMULATED"),
+        ).to_dict()
+        return result
+
     def step(
         self,
         prompt_payload: dict[str, Any],
@@ -448,7 +467,7 @@ class CascadeReasoningAdapter:
                         "checks": checks,
                     }
                 )
-            return {
+            return self._attach_pipeline_trace(prompt_payload, {
                 "provider_used": "fault",
                 "model_used": "llm-faults-replay",
                 "mode": "fault",
@@ -469,7 +488,7 @@ class CascadeReasoningAdapter:
                 ],
                 "structured_proposal": None,
                 "guardrail_checks": replay_results[-1]["checks"] if replay_results else [],
-            }
+            })
 
         attempts: list[dict[str, Any]] = []
         order = self.cascade_order if mode == "cascade" else [mode]
@@ -493,7 +512,7 @@ class CascadeReasoningAdapter:
                         "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
                     }
                 )
-                return {
+                return self._attach_pipeline_trace(prompt_payload, {
                     "provider_used": "rules",
                     "model_used": self.rules.model,
                     "mode": mode,
@@ -501,7 +520,7 @@ class CascadeReasoningAdapter:
                     "cascade_attempts": attempts,
                     "structured_proposal": parsed if ok else None,
                     "guardrail_checks": checks,
-                }
+                })
 
             if prov == "openrouter" and not self.openrouter.is_configured():
                 attempts.append(
@@ -552,7 +571,7 @@ class CascadeReasoningAdapter:
                     }
                 )
                 if ok:
-                    return {
+                    return self._attach_pipeline_trace(prompt_payload, {
                         "provider_used": prov,
                         "model_used": adapter.model,
                         "mode": mode,
@@ -560,7 +579,7 @@ class CascadeReasoningAdapter:
                         "cascade_attempts": attempts,
                         "structured_proposal": parsed,
                         "guardrail_checks": checks,
-                    }
+                    })
             except Exception as exc:  # noqa: BLE001
                 attempts.append(
                     {
@@ -581,7 +600,7 @@ class CascadeReasoningAdapter:
             autonomy=autonomy,
             budget=budget,
         )
-        return {
+        return self._attach_pipeline_trace(prompt_payload, {
             "provider_used": "rules",
             "model_used": self.rules.model,
             "mode": mode,
@@ -589,4 +608,4 @@ class CascadeReasoningAdapter:
             "cascade_attempts": attempts,
             "structured_proposal": None if kill_switch else parsed,
             "guardrail_checks": checks,
-        }
+        })

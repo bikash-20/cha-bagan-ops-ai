@@ -14,11 +14,14 @@ For the Docker Compose deployment:
 | Load balancer health | <http://localhost:8080/healthz> |
 | API readiness and dependency probes | <http://localhost:8080/ready> |
 
-The Operations dashboard is at <http://localhost:3001> for the port layout in this guide. The existing native dashboard on port 3000 can remain running.
+The dashboard uses port `3000` by default. Change `WEB_HOST_PORT` if another local
+service already uses that port.
 
 ## Start the full local stack
 
-Docker Desktop must be running. This machine already has native services on ports 3000, 5432, and 8001, so use alternate published ports to avoid stopping them:
+Docker must be running. The Compose defaults publish the web console on `3000`,
+nginx on `8080`, API replicas on `8001`/`8002`, and PostgreSQL on `5432`. If any of
+these host ports are already in use, override the corresponding published port:
 
 ```bash
 API1_HOST_PORT=8003 \
@@ -31,7 +34,12 @@ GRAFANA_HOST_PORT=3002 \
 docker compose -f stack/docker-compose.yml up -d
 ```
 
-The main Compose project starts PostgreSQL, both API instances, the worker, nginx, and the dashboard. The telemetry Compose project starts the OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana. Ollama runs as a native local service on port `11434`; this repository already has the `llama3.2:3b` model available.
+The main Compose project starts PostgreSQL, Redis, both API instances, the worker,
+nginx, and the dashboard. Redis is internal to the Compose network and is used only
+as an optional shared prediction cache. The telemetry Compose project starts the
+OpenTelemetry Collector, Prometheus, Loki, Tempo, and Grafana. Ollama is optional;
+without a reachable provider the reasoning configuration can fall back to
+deterministic rules.
 
 The Compose API instances reach Ollama and the telemetry services through `host.docker.internal`. Nginx routes `/api/*`, `/docs`, `/openapi.json`, and `/redoc` to the two API containers.
 
@@ -39,16 +47,16 @@ Useful monitoring links:
 
 | Service | Address |
 |---|---|
-| Dashboard | <http://localhost:3001> |
+| Dashboard | <http://localhost:3001> *(for the override above; default `3000`)* |
 | Nginx load balancer | <http://localhost:8080> |
-| API 1 direct | <http://localhost:8003> |
-| API 2 direct | <http://localhost:8004> |
+| API 1 direct | <http://localhost:8003> *(for the override above; default `8001`)* |
+| API 2 direct | <http://localhost:8004> *(for the override above; default `8002`)* |
 | Grafana | <http://localhost:3002> |
 | Prometheus | <http://localhost:9090> |
 | Loki | <http://localhost:3100> |
 | Tempo | <http://localhost:3200> |
 | OTLP gRPC / HTTP | `localhost:4317` / `localhost:4318` |
-| Ollama | <http://localhost:11434> |
+| Redis | Internal Compose service; no host port published |
 
 Grafana is configured for anonymous local administration. Do not expose this development stack to an untrusted network.
 
@@ -67,7 +75,7 @@ Most reads and writes are under `/api/v1`. The key workflow is:
 4. Load a fixture using `POST /api/v1/datasets/load`, then evaluate the returned dataset with `POST /api/v1/incidents/evaluate`.
 5. Inspect the incident and evidence before using attribution, plans, approval, action, verification, or closure operations.
 
-Seeded persona IDs are `sre-oncall`, `ledger-owner`, `platform-mesh`, `payments-owner`, `eng-manager`, and `admin-ops`. This demo switch demonstrates role-based behavior; it is not production authentication.
+Seeded persona IDs are `sre-oncall`, `ledger-owner`, `platform-mesh`, `payments-owner`, `eng-manager`, and `admin-ops`. The `/demo` page uses `sre-oncall` to submit telemetry and the read-only `eng-manager` to inspect runs. This demo switch demonstrates role-based behavior; it is not production authentication.
 
 ## Endpoint map
 
@@ -76,13 +84,38 @@ Seeded persona IDs are `sre-oncall`, `ledger-owner`, `platform-mesh`, `payments-
 | Runtime | `GET /health`, `GET /ready`, `GET /metrics` |
 | Authentication | `GET /api/v1/auth/personas`, `POST /api/v1/auth/demo-switch`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me` |
 | Services and datasets | `GET /api/v1/services`, `GET /api/v1/datasets`, `POST /api/v1/datasets/load`, `POST /api/v1/simulate/fault` |
+| Operator / Observer demo | `POST /api/v1/demo/ingest`, `GET /api/v1/demo/runs` |
 | SLO and telemetry | `GET /api/v1/slo`, `PATCH /api/v1/slo/{service_id}`, `GET /api/v1/slo/{service_id}/export`, `GET /api/v1/observations`, `GET /api/v1/revisions` |
 | Incidents | `POST /api/v1/incidents/evaluate`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{incident_id}`, `GET /api/v1/incidents/{incident_id}/timeline-series`, `GET /api/v1/incidents/{incident_id}/pir`, `GET /api/v1/incidents/{incident_id}/plans` |
 | Incident decisions | `POST /api/v1/incidents/{incident_id}/analyze`, `/attribution`, `/plans`, `/approvals`, `/actions`, `/verification`, `/closure`; `PATCH /api/v1/incidents/{incident_id}` |
 | Platform controls | `POST /api/v1/controls/kill-switch`, `GET /api/v1/controls/reasoning-status`, `PATCH /api/v1/controls/adapters` |
 | Platform operations | `GET /api/v1/admin/telemetry`, `GET /api/v1/calibration`, `GET /api/v1/history/{entity_id}`, `GET /api/v1/events/stream?once=true` |
+| Experimental ML | `GET /api/v1/ml/status`, `POST /api/v1/ml/failure-prediction` |
 
 The method and full request/response definitions are shown by Swagger for each operation. The event stream normally stays open; use `?once=true` when trying it in Swagger. In particular, remediation operations require authorization and are state-changing. Use fixtures and the simulated remediation adapter for demonstrations; do not point this local demo at production systems.
+
+## Experimental ML endpoints
+
+`GET /api/v1/ml/status` reports model versions, synthetic-only dataset/holdout counts, evaluation metrics, and whether Redis caching is configured. Incident evaluations also include a separate `incident.root_cause_ml_advisory`; it only ranks already-supported candidates and never changes the deterministic attribution or abstention.
+
+`POST /api/v1/ml/failure-prediction` accepts current values and 5-minute deltas for p99 latency, error rate, CPU, memory, traffic growth, and retry rate. Example:
+
+```json
+{
+  "p99_latency_ms": 850,
+  "p99_delta_5m": 120,
+  "error_rate_pct": 1.2,
+  "error_delta_5m": 0.3,
+  "cpu_pct": 74,
+  "cpu_delta_5m": 8,
+  "memory_pct": 72,
+  "memory_delta_5m": 2.2,
+  "traffic_growth_pct": 18,
+  "retry_rate_pct": 2.5
+}
+```
+
+The response is a 15-minute synthetic-trained advisory score. Inputs are currently supplied by the operator; this endpoint is not wired to live Prometheus collection and does not trigger remediation. See [`docs/ml-experiments.md`](docs/ml-experiments.md) for dataset provenance, metrics, and limitations.
 
 ## Check that services stay up
 

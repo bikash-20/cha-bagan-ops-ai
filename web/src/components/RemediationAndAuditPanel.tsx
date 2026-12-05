@@ -363,7 +363,7 @@ export function RemediationAndAuditPanel({
             aria-label="Execution Mode"
             value={execMode}
             onChange={(e) => setExecMode(e.target.value)}
-            className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+            className="min-w-0 max-w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
           >
             <option value="git_pr">git_pr (GitOps Pull Request Saga)</option>
             <option value="simulated">simulated (Sandbox Cluster Adapter)</option>

@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from adapters.clock import SystemUTCClock
+from adapters.ml.service import MLModelService
 from adapters.persistence.postgres_store import create_audit_store
 from adapters.reasoning.providers import CascadeReasoningAdapter, probe_reasoning_providers
 from adapters.remediation.git_pr import GitPullRequestAdapter
@@ -39,6 +40,7 @@ from domain_core.errors import (
     RecordNotFoundError,
 )
 from domain_core.guardrails import sanitize_untrusted_text
+from domain_core.learning import OperatorCorrectionRanker
 from domain_core.lifecycle import assert_can_close, assert_valid_transition
 from domain_core.models import (
     AutonomyLevel,
@@ -137,6 +139,7 @@ class PlatformContainer:
                 self.kill_switch, self.default_autonomy.value, self.active_adapters, updated_by="bootstrap"
             )
         self.meta_telemetry = PlatformTelemetryTracker()
+        self.ml_models = MLModelService(self.root_dir / "models", redis_url=os.getenv("REDIS_URL"))
         self.service_budgets: dict[str, float] = {sid: 1.0 for sid in self.slo_configs}
         self.safety_chain = SafetyChain.default()
         self.reasoning_cascade = CascadeReasoningAdapter(
@@ -282,6 +285,7 @@ class PlatformContainer:
         dataset_id: str,
         service_id: str,
         source: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         slo = self.slo_configs[service_id]
         metrics_p, log_p, trace_p, default_origin = self._ports_for_source(source)
@@ -326,6 +330,23 @@ class PlatformContainer:
             context=ctx,
             prior_corrections=prior_corrs,
         )
+        evidence_backed_candidates = (
+            [
+                asdict(candidate)
+                for candidate in attr.ranked_candidates
+                if candidate.score > 0
+                and any(
+                    not signal.startswith("R14 correction model")
+                    for signal in candidate.supporting_signals
+                )
+            ]
+            if attr.claim is not None
+            else []
+        )
+        root_cause_ml_advisory = self.ml_models.rank_root_causes(
+            evidence_backed_candidates,
+            res.correlation.detected_failure_modes,
+        )
 
         existing_count = len(self.audit_store.list_incidents())
         self._inc_seq = max(self._inc_seq + 1, existing_count + 1)
@@ -334,9 +355,14 @@ class PlatformContainer:
             inc_id = f"INC-{uuid.uuid4().hex[:6].upper()}"
         now_iso = self.clock.now_utc().isoformat()
 
-        # Respect Observe severity/recommendation when Attribution isn't UNATTRIBUTED
-        is_fault_sim = bool(meta and meta.get("source_kind") == "fault_injection")
-        if attr.status == IncidentStatus.NEEDS_REVIEW:
+        # A demo with no SLO breach is an indicator, not an unattributed incident.
+        is_demo_submission = bool(meta and meta.get("source_kind") == "demo_submission")
+        is_fault_sim = bool(meta and meta.get("source_kind") in ("fault_injection", "demo_submission"))
+        if is_demo_submission and not res.incident_recommended:
+            final_status = IncidentStatus.DETECTED
+            final_sev = res.recommended_severity
+            final_reason = res.severity_reason
+        elif attr.status == IncidentStatus.NEEDS_REVIEW:
             final_status = IncidentStatus.NEEDS_REVIEW
             if is_fault_sim and res.incident_recommended:
                 final_sev = res.recommended_severity
@@ -372,6 +398,7 @@ class PlatformContainer:
             "attributed_cause": asdict(attr.claim) if attr.claim else None,
             "ruled_out": list(attr.claim.ruled_out) if attr.claim else [],
             "ranked_candidates": [asdict(c) for c in attr.ranked_candidates],
+            "root_cause_ml_advisory": root_cause_ml_advisory,
             "sources_searched": list(attr.sources_searched),
             "missing_evidence": list(attr.missing_evidence),
             "blast_radius": attr.blast_radius,
@@ -392,13 +419,77 @@ class PlatformContainer:
             "updated_at": now_iso,
         }
         self.audit_store.save_incident(inc_record)
-        self._append_event(inc_id, inc_id, "incident_detected" if res.incident_recommended else "indicator_computed", "platform-observer", f"[{res.origin_badge}] {final_reason}", {"status": final_status.value, "severity": final_sev.value})
+        correlation_payload = {"request_id": request_id} if request_id else {}
+        if root_cause_ml_advisory["status"] == "ranked":
+            self._append_event(
+                inc_id,
+                inc_id,
+                "ml_root_cause_advisory",
+                "synthetic-ml-adapter",
+                "Experimental ML reordered already evidence-backed candidates; attribution and safety decisions are unchanged.",
+                {
+                    "model_version": root_cause_ml_advisory["model_version"],
+                    "candidate_count": len(root_cause_ml_advisory["ranked_candidates"]),
+                    **correlation_payload,
+                },
+            )
+        self._append_event(
+            inc_id,
+            inc_id,
+            "incident_detected" if res.incident_recommended else "indicator_computed",
+            "platform-observer",
+            f"[{res.origin_badge}] {final_reason}",
+            {"status": final_status.value, "severity": final_sev.value, **correlation_payload},
+        )
         for inj in injection_findings:
-            self._append_event(inc_id, inc_id, "prompt_injection_detected", "input-guardrail", f"Quarantined injection in {inj['signal']} {inj['source_id']}: {inj['matched']}", inj)
+            self._append_event(
+                inc_id,
+                inc_id,
+                "prompt_injection_detected",
+                "input-guardrail",
+                f"Quarantined injection in {inj['signal']} {inj['source_id']}: {inj['matched']}",
+                {**inj, **correlation_payload},
+            )
         if attr.claim:
-            self._append_event(inc_id, inc_id, "cause_attributed", "attribution-engine", attr.claim.narrative, {"status": final_status.value})
+            self._append_event(
+                inc_id,
+                inc_id,
+                "cause_attributed",
+                "attribution-engine",
+                attr.claim.narrative,
+                {"status": final_status.value, **correlation_payload},
+            )
         elif final_status == IncidentStatus.NEEDS_REVIEW:
-            self._append_event(inc_id, inc_id, "cause_declined", "attribution-engine", final_reason, {"missing_evidence": list(attr.missing_evidence)})
+            self._append_event(
+                inc_id,
+                inc_id,
+                "cause_declined",
+                "attribution-engine",
+                final_reason,
+                {"missing_evidence": list(attr.missing_evidence), **correlation_payload},
+            )
+        if attr.influenced_by_corrections:
+            self._append_event(
+                inc_id,
+                inc_id,
+                "learning_influence_applied",
+                "r14-correction-ranker",
+                f"Applied reviewed operator corrections to {len(attr.ranked_candidates)} candidate scores",
+                {
+                    "correction_ids": list(attr.influenced_by_corrections),
+                    "training_examples": attr.learning_example_count,
+                    **correlation_payload,
+                    "candidate_adjustments": [
+                        {
+                            "change_id": candidate.change_id,
+                            "field_path": candidate.field_path,
+                            "score_adjustment": candidate.learning_adjustment,
+                        }
+                        for candidate in attr.ranked_candidates
+                        if candidate.learning_adjustment
+                    ],
+                },
+            )
 
         return {
             "origin": res.origin.value,
@@ -409,6 +500,102 @@ class PlatformContainer:
             "correlation": asdict(res.correlation),
             "attribution": asdict(attr),
         }
+
+    def ingest_demo_telemetry(
+        self,
+        payload: dict[str, Any],
+        request_id: str,
+        principal: Principal,
+    ) -> dict[str, Any]:
+        service_id = str(payload["service_id"])
+        if service_id not in self.slo_configs:
+            raise RecordNotFoundError("service", service_id)
+
+        change_event = payload.get("change_event")
+        meta = self.fixture_repo.create_demo_dataset(
+            request_id=request_id,
+            service_id=service_id,
+            window_minutes=int(payload["window_minutes"]),
+            request_count=int(payload["request_count"]),
+            error_count=int(payload["error_count"]),
+            p99_latency_ms=int(payload["p99_latency_ms"]),
+            response_flag=payload.get("response_flag"),
+            error_message=payload.get("error_message"),
+            trace_id=payload.get("trace_id"),
+            change_event=change_event,
+        )
+        result = self.evaluate_and_record(
+            meta["dataset_id"],
+            service_id,
+            source="fixture",
+            request_id=request_id,
+        )
+        incident = result["incident"]
+        self._append_event(
+            incident["id"],
+            incident["id"],
+            "demo_run_completed",
+            principal.email,
+            "Backend completed evaluation of operator-submitted simulated telemetry",
+            {
+                "request_id": request_id,
+                "dataset_id": meta["dataset_id"],
+                "input": payload,
+                "incident_id": incident["id"],
+            },
+        )
+        return {
+            **result,
+            "request_id": request_id,
+            "dataset_id": meta["dataset_id"],
+        }
+
+    def list_demo_runs(self) -> list[dict[str, Any]]:
+        events = self.audit_store.list_events()
+        incidents = {str(item["id"]): item for item in self.audit_store.list_incidents()}
+        completed_runs = [
+            event for event in events if event.get("event_type") == "demo_run_completed"
+        ]
+        runs: list[dict[str, Any]] = []
+        for event in reversed(completed_runs[-25:]):
+            payload = event.get("payload") or {}
+            request_id = str(payload.get("request_id") or "")
+            incident_id = str(payload.get("incident_id") or event.get("incident_id") or "")
+            incident = incidents.get(incident_id)
+            if not incident:
+                continue
+            linked_events = [
+                {
+                    "event_id": linked.get("event_id"),
+                    "event_type": linked.get("event_type"),
+                    "actor": linked.get("actor"),
+                    "timestamp": linked.get("timestamp"),
+                    "note": linked.get("note"),
+                }
+                for linked in events
+                if linked.get("incident_id") == incident_id
+                and (linked.get("payload") or {}).get("request_id") == request_id
+            ]
+            runs.append(
+                {
+                    "request_id": request_id,
+                    "dataset_id": payload.get("dataset_id"),
+                    "submitted_at": event.get("timestamp"),
+                    "input": payload.get("input") or {},
+                    "incident": {
+                        "id": incident_id,
+                        "service_id": incident.get("service_id"),
+                        "origin_badge": incident.get("origin_badge"),
+                        "status": incident.get("status"),
+                        "severity": incident.get("severity"),
+                        "severity_reason": incident.get("severity_reason"),
+                        "attributed_cause": incident.get("attributed_cause"),
+                        "missing_evidence": incident.get("missing_evidence") or [],
+                    },
+                    "events": linked_events,
+                }
+            )
+        return runs
 
     def _get_incident_or_404(self, incident_id: str) -> dict[str, Any]:
         inc = self.audit_store.get_incident(incident_id)
@@ -440,10 +627,15 @@ class PlatformContainer:
         decision = payload.get("decision", "confirm")
         if decision not in ("confirm", "decline"):
             raise InvalidInputError("Invalid attribution decision", "decision must be 'confirm' or 'decline'")
+        correction_id: str | None = None
         if decision == "decline":
-            assert_valid_transition(IncidentStatus(inc["status"]), IncidentStatus.NEEDS_REVIEW)
+            if inc["status"] != IncidentStatus.NEEDS_REVIEW.value:
+                assert_valid_transition(IncidentStatus(inc["status"]), IncidentStatus.NEEDS_REVIEW)
             inc["status"] = IncidentStatus.NEEDS_REVIEW.value
             inc["decision_state"] = "DECLINED_REVIEW"
+            original_claim = inc.get("attributed_cause") or {}
+            inc["attributed_cause"] = None
+            inc["ruled_out"] = []
             self._append_event(incident_id, incident_id, "cause_declined", principal.email, str(payload.get("rationale", "Declined attribution")))
         else:
             prev_claim = inc.get("attributed_cause") or {}
@@ -458,19 +650,27 @@ class PlatformContainer:
                 "evidence_ids": prev_claim.get("evidence_ids", []),
                 "narrative": f"Confirmed by {principal.email}: {payload['object_kind']}/{payload['object_name']} {payload['field']}",
             }
+            original_claim = prev_claim
             if prev_claim and (
-                prev_claim.get("object_name") != new_claim["object_name"]
+                prev_claim.get("object_kind") != new_claim["object_kind"]
+                or prev_claim.get("object_name") != new_claim["object_name"]
                 or prev_claim.get("field_path") != new_claim["field_path"]
             ):
                 sig = self._signal_signature(inc.get("correlation", {}).get("response_flag_counts"), inc["service_id"])
+                correction_id = f"COR-{uuid.uuid4().hex[:12].upper()}"
                 self.audit_store.add_correction(
                     {
-                        "correction_id": f"COR-{len(self.audit_store.list_all_corrections()) + 1:03d}",
+                        "correction_id": correction_id,
+                        "correction_type": "attribution",
                         "incident_id": incident_id,
                         "service_id": inc["service_id"],
                         "signal_signature": sig,
                         "original_json": prev_claim,
-                        "corrected_json": {"object_name": new_claim["object_name"], "field": new_claim["field_path"]},
+                        "corrected_json": {
+                            "object_kind": new_claim["object_kind"],
+                            "object_name": new_claim["object_name"],
+                            "field": new_claim["field_path"],
+                        },
                         "rationale": payload.get("rationale", "Operator corrected attribution"),
                         "actor": principal.email,
                         "actor_role": principal.role,
@@ -486,6 +686,58 @@ class PlatformContainer:
             self._append_event(incident_id, incident_id, "cause_attributed", principal.email, new_claim["narrative"], {"status": inc["status"]})
 
         inc["updated_at"] = self.clock.now_utc().isoformat()
+        feedback_claim = original_claim or {}
+        evidence_ids = list(feedback_claim.get("evidence_ids") or [])
+        correlation_evidence = (inc.get("correlation") or {}).get("evidence_items") or []
+        valid_evidence_ids = {
+            str(item.get("id"))
+            for item in correlation_evidence
+            if isinstance(item, dict) and item.get("id")
+        }
+        evidence_path_valid = (
+            bool(evidence_ids) and all(str(evidence_id) in valid_evidence_ids for evidence_id in evidence_ids)
+            if feedback_claim
+            else None
+        )
+        attribution_correct = (
+            decision == "confirm"
+            and bool(feedback_claim)
+            and feedback_claim.get("object_kind") == payload.get("object_kind")
+            and feedback_claim.get("object_name") == payload.get("object_name")
+            and feedback_claim.get("field_path") == payload.get("field")
+            if feedback_claim
+            else None
+        )
+        sig = self._signal_signature(inc.get("correlation", {}).get("response_flag_counts"), inc["service_id"])
+        feedback = {
+            "feedback_id": f"LEARN-{uuid.uuid4().hex[:12].upper()}",
+            "incident_id": incident_id,
+            "service_id": inc["service_id"],
+            "signal_signature": sig,
+            "attribution_correct": attribution_correct,
+            "correct_abstention": payload.get("abstention_correct") if decision == "decline" else None,
+            "evidence_path_valid": evidence_path_valid,
+            "correction_id": correction_id if decision == "confirm" else None,
+            "initial_prediction": {
+                "object_kind": feedback_claim.get("object_kind"),
+                "object_name": feedback_claim.get("object_name"),
+                "field_path": feedback_claim.get("field_path"),
+                "evidence_ids": evidence_ids,
+                "abstained": not bool(feedback_claim),
+            },
+            "operator_decision": decision,
+            "operator_rationale": str(payload.get("rationale", "")),
+            "actor": principal.email,
+        }
+        self.audit_store.add_learning_feedback(feedback)
+        self._append_event(
+            incident_id,
+            incident_id,
+            "learning_feedback_recorded",
+            principal.email,
+            "Recorded operator-reviewed R14 outcome labels",
+            feedback,
+        )
         self.audit_store.save_incident(inc)
         return inc
 
@@ -986,7 +1238,7 @@ class PlatformContainer:
         self._append_event(
             incident_id,
             incident_id,
-            "guardrail_blocked" if analysis["blocked_by_guardrails"] else "reasoning_completed",
+            "guardrail_rejected" if analysis["blocked_by_guardrails"] else "indicator_computed",
             f"reasoning:{analysis['provider_used']}",
             f"Reasoning via {analysis['provider_used']} ({analysis['model_used']}) blocked={analysis['blocked_by_guardrails']}",
             {"cascade_attempts": analysis["cascade_attempts"], "blocked": analysis["blocked_by_guardrails"]},
@@ -1028,9 +1280,25 @@ class PlatformContainer:
     def calibration_summary(self) -> dict[str, Any]:
         incs = self.audit_store.list_incidents()
         corrs = self.audit_store.list_all_corrections()
+        feedback = self.audit_store.list_learning_feedback()
         evs = self.audit_store.list_events()
-        metrics = compute_calibration_metrics(incs, corrs, evs)
-        return {"metrics": metrics, "corrections": corrs}
+        metrics = compute_calibration_metrics(incs, corrs, evs, feedback)
+        ranker = OperatorCorrectionRanker.train(corrs)
+        return {
+            "metrics": metrics,
+            "corrections": corrs,
+            "learning_feedback": feedback,
+            "learning_model": {
+                "name": "operator-correction logistic ranker",
+                "training_corrections": len(ranker.correction_ids),
+                "training_examples": ranker.example_count,
+                "latest_adjustments": [
+                    event.get("payload", {})
+                    for event in evs
+                    if event.get("event_type") == "learning_influence_applied"
+                ][-5:],
+            },
+        }
 
     def admin_telemetry(self) -> dict[str, Any]:
         self._sync_runtime_controls()

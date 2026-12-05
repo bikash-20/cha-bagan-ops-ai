@@ -6,13 +6,14 @@ import asyncio
 import json
 import os
 import time
+import uuid
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from adapters.telemetry.live_otel import probe_otel_stack
 from api.auth import (
@@ -53,6 +54,37 @@ class FaultInjectRequest(BaseModel):
     rps: int = Field(default=10, ge=1, le=100)
 
 
+class DemoChangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["git", "gitops", "k8s_audit", "feature_flag"] = "git"
+    object_kind: str = Field(min_length=1, max_length=80)
+    object_name: str = Field(min_length=1, max_length=160)
+    field_path: str = Field(min_length=1, max_length=200)
+    previous_value: str | None = Field(default=None, max_length=200)
+    current_value: str | None = Field(default=None, max_length=200)
+
+
+class DemoTelemetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service_id: str = Field(min_length=1, max_length=80)
+    window_minutes: int = Field(default=5, ge=1, le=60)
+    request_count: int = Field(default=100, ge=1, le=2000)
+    error_count: int = Field(default=8, ge=0, le=2000)
+    p99_latency_ms: int = Field(default=850, ge=1, le=60000)
+    response_flag: Literal["UO", "UH", "URX", "RL"] | None = None
+    error_message: str | None = Field(default=None, max_length=500)
+    trace_id: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{32}$")
+    change_event: DemoChangeInput | None = None
+
+    @model_validator(mode="after")
+    def validate_error_count(self) -> DemoTelemetryRequest:
+        if self.error_count > self.request_count:
+            raise ValueError("error_count cannot exceed request_count")
+        return self
+
+
 class EvaluateRequest(BaseModel):
     dataset_id: str = Field(min_length=1)
     service_id: str = Field(default="payments-api", min_length=1)
@@ -69,6 +101,7 @@ class PatchSLORequest(BaseModel):
 
 class AttributionRequest(BaseModel):
     decision: str = Field(default="confirm")
+    abstention_correct: bool | None = None
     object_kind: str = Field(default="DestinationRule", min_length=1)
     object_name: str = Field(min_length=1)
     field: str = Field(min_length=1)
@@ -111,6 +144,21 @@ class VerifyRequest(BaseModel):
     symptom_resolved: bool
 
 
+class FailurePredictionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    p99_latency_ms: float = Field(ge=0, le=60000)
+    p99_delta_5m: float = Field(ge=-60000, le=60000)
+    error_rate_pct: float = Field(ge=0, le=100)
+    error_delta_5m: float = Field(ge=-100, le=100)
+    cpu_pct: float = Field(ge=0, le=100)
+    cpu_delta_5m: float = Field(ge=-100, le=100)
+    memory_pct: float = Field(ge=0, le=100)
+    memory_delta_5m: float = Field(ge=-100, le=100)
+    traffic_growth_pct: float = Field(ge=-100, le=1000)
+    retry_rate_pct: float = Field(ge=0, le=100)
+
+
 class CloseIncidentRequest(BaseModel):
     summary: str = Field(default="Verified recovery closure", min_length=1)
 
@@ -150,10 +198,17 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def meta_otel_middleware(request: Request, call_next: Any) -> Any:
+        requested_id = request.headers.get("x-request-id")
+        try:
+            request_id = str(uuid.UUID(requested_id)) if requested_id else uuid.uuid4().hex
+        except ValueError:
+            request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
         t0 = time.perf_counter()
         response = await call_next(request)
         ms = (time.perf_counter() - t0) * 1000.0
         ctr.meta_telemetry.record_request(request.method, request.url.path, response.status_code, ms)
+        response.headers["X-Request-ID"] = request_id
         return response
 
     @app.exception_handler(DomainError)
@@ -242,6 +297,26 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
                 }
             )
         return {"datasets": list(reversed(items))}
+
+    @app.post("/api/v1/demo/ingest")
+    def submit_demo_telemetry(
+        req: DemoTelemetryRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = _auth_principal(authorization)
+        require_roles(principal, ("SRE_ONCALL",), "submit_demo_telemetry")
+        return ctr.ingest_demo_telemetry(
+            req.model_dump(),
+            request_id=request.state.request_id,
+            principal=principal,
+        )
+
+    @app.get("/api/v1/demo/runs")
+    def list_demo_runs(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        principal = _auth_principal(authorization)
+        require_roles(principal, ("SRE_ONCALL", "ENGINEERING_MANAGER"), "view_demo_runs")
+        return {"runs": ctr.list_demo_runs()}
 
     @app.post("/api/v1/datasets/load")
     def load_dataset(req: LoadDatasetRequest) -> dict[str, Any]:
@@ -368,6 +443,14 @@ def create_app(container: PlatformContainer | None = None) -> FastAPI:
     @app.get("/api/v1/admin/telemetry")
     def admin_telemetry() -> dict[str, Any]:
         return ctr.admin_telemetry()
+
+    @app.get("/api/v1/ml/status")
+    def ml_status() -> dict[str, Any]:
+        return ctr.ml_models.status()
+
+    @app.post("/api/v1/ml/failure-prediction")
+    def predict_failure(req: FailurePredictionRequest) -> dict[str, Any]:
+        return ctr.ml_models.predict_failure(req.model_dump())
 
     @app.get("/api/v1/calibration")
     def calibration() -> dict[str, Any]:

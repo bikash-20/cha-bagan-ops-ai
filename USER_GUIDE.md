@@ -6,8 +6,11 @@ This guide explains:
 1. **How to launch & navigate the application**
 2. **What the key UI regions, badges, charts, and controls mean**
 3. **Step-by-step how to triage, approve, remediate, verify, and close an incident**
-4. **How to use the Chaos & Fault Simulator (`/simulate`) and Admin Self-Observability (`/admin`)**
+4. **How to use the End-to-End Demo (`/demo`), Chaos & Fault Simulator (`/simulate`), and Admin Self-Observability (`/admin`)**
 5. **An optional short demo flow** for presenting the main safety and triage features
+
+For the illustrated, page-by-page study version with workflow screenshots, see the
+[Frontend Study Guide (PDF)](docs/frontend-user-guide.pdf).
 
 ---
 
@@ -31,8 +34,9 @@ Without `DATABASE_URL`, the API uses in-memory persistence; incident and audit s
 |---|---|---|
 | **`http://localhost:3000`** | **Overview (`/`)** | Service and incident summary, topology, demo scenario cards, and recent incident list. |
 | **`http://localhost:3000/ops`** | **Operations Workbench (`/ops`)** | Main on-call cockpit: SLO burn, causal timeline, evidence explorer, attribution, 5 guardrails, and GitOps PR Saga. |
+| **`http://localhost:3000/demo`** | **End-to-End Demo (`/demo`)** | Submit explicitly `[SIMULATED]` service telemetry as the on-call Operator and inspect backend decisions/audit history as a read-only Observer. |
 | **`http://localhost:3000/simulate`** | **Fault Lab (`/simulate`)** | Create a synthetic `[SIMULATED]` fault dataset and incident; this does not send faults to production services. |
-| **`http://localhost:3000/admin`** | **Admin & §14B (`/admin`)** | Platform health, alert states, request latency, worker/outbox status, calibration, and guardrail events. |
+| **`http://localhost:3000/admin`** | **Admin (`/admin`)** | Platform health, alert states, request latency, worker/outbox status, R14 feedback, experimental ML, cache status, and guardrail events. |
 
 > **Shortcut:** Press **`⌘K`** (macOS) or **`Ctrl+K`** (Windows/Linux) to open the Command Palette. Search for a page, demo scenario, incident, persona, or theme action. Press `Escape` to close it. The app does not currently have a separate in-app Guide button.
 
@@ -44,7 +48,7 @@ Across the top of every page, you have global situational controls:
 
 ```mermaid
 flowchart LR
-    Brand["CHA-BAGAN OPS AI Logo"] --> Tabs["Workspace Tabs<br/>Overview · Operations · Fault Lab · Admin & §14B"]
+    Brand["CHA-BAGAN OPS AI Logo"] --> Tabs["Workspace Tabs<br/>Overview · Operations · E2E Demo · Fault Lab · Admin & §14B"]
     Tabs --> Cmd["Command Palette (⌘K / Ctrl+K)"]
     Cmd --> Health["Replica & Engine Pill<br/>api-local / api-N · SSE | Ollama / Rules"]
     Health --> RBAC["RBAC Switcher<br/>SRE: Nadia · Owner: Farhana + 6-Role Dropdown"]
@@ -89,6 +93,15 @@ The Overview is a summary and navigation page:
 An empty queue is expected before evaluating a fixture or creating a simulated fault.
 
 ---
+
+### End-to-End Demo (`/demo`)
+
+1. Choose **Operator · `SRE_ONCALL`** to submit telemetry, or **Observer/Judge · `ENGINEERING_MANAGER`** to inspect run history read-only. These use the existing seeded demo personas; no new role or identity provider is introduced.
+2. Select a service and enter an observation window, request count, failed-request count, and p99 latency. The backend builds request observations and evaluates them against that service's SLO. **Severity is computed by the backend, not supplied by the form.**
+3. Optionally add a log message, proxy response flag, trace ID, or simulated recent change. Evidence can help explain a result; the system may leave a cause unassigned if it cannot support attribution.
+4. Review the backend-computed severity reason, SLI values, provenance, possible cause, request ID, and linked audit events. Use **Open incident workbench** to continue in `/ops`.
+
+Every submission is labeled `[SIMULATED]`; this page does not read or write production telemetry. The request ID is returned with the evaluation and is used to link the stored incident/audit events to the run history. The Operator role is enforced by the API, so changing the page controls cannot grant the Observer write access. In the default local setup, audit storage is in memory unless `DATABASE_URL` is configured.
 
 ## 5. Operations Workbench (`/ops`) — Panel by Panel
 
@@ -196,6 +209,7 @@ The page polls telemetry and calibration data periodically and also has **Refres
 - **R14 Agent Calibration:** shows attribution precision, correct abstention, evidence-path validity, and saved/reused operator corrections. These are aggregate metrics, not a verdict on one incident.
 - **Node & Worker Outbox:** shows the serving API instance, endpoint request/latency summaries, circuit-breaker states, and outbox pending/done/dead-letter counts.
 - **Security & Guardrail Interception Feed:** displays recent recorded security or guardrail events. An empty feed means none are currently recorded, not that every external system is healthy.
+- **Experimental ML & Prediction Cache:** shows the synthetic-only model card, evaluation metadata, limitations, and Redis cache status. The root-cause advisory only reorders evidence-supported candidates; it does not choose the final attribution. The failure-prediction form uses operator-entered metrics and returns a 15-minute advisory, not a live Prometheus forecast or remediation trigger. Redis is an optional cache, not persistent incident storage.
 - **Prometheus `/metrics`:** opens the API metrics endpoint.
 
 ---

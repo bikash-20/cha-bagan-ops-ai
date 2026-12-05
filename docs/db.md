@@ -1,9 +1,15 @@
 # Database & Persistence Specification (`db.md`)
 
 **Primary Engine (Runtime & R17 HA):** PostgreSQL 16 (Docker container)  
-**Secondary Engine (Unit/Contract Test Adapter):** In-Memory / SQLite (`AuditStore` hexagonal adapter parity)  
+**Secondary Store (Unit/API Test Adapter):** In-memory `AuditStore` (no SQLite database)
 **Timestamp Standard:** All columns use `TIMESTAMPTZ` normalized to `UTC`. Frontend formats all timestamps in `Asia/Dhaka` (`UTC+6`).  
 **Design Patterns Enforced:** Event Sourcing + CQRS Projections, Immutable Deduplicated Telemetry, Transactional Outbox, Idempotency Store.
+
+The ordered SQL migrations in [`db/migrations/`](../db/migrations/) are the schema
+source of truth. The API applies them at startup under a PostgreSQL advisory lock;
+Compose also mounts them as first-initialization scripts. Redis is an optional
+cache for model predictions, not part of the persistence schema or a source of
+incident state.
 
 ---
 
@@ -23,6 +29,7 @@ erDiagram
     INCIDENTS ||--o{ REMEDIATION_PLANS : owns
     INCIDENTS ||--o{ AGENT_TRAJECTORIES : traces
     INCIDENTS ||--o{ OPERATOR_CORRECTIONS : records
+    INCIDENTS ||--o{ LEARNING_FEEDBACK : records
     INCIDENTS ||--o{ IDEMPOTENCY_RECORDS : guards
     INCIDENTS ||--o{ OUTBOX_MESSAGES : dispatches
 ```
@@ -258,6 +265,7 @@ CREATE TABLE incidents (
     id                    TEXT PRIMARY KEY,
     dataset_id            TEXT NOT NULL REFERENCES telemetry_datasets(dataset_id),
     service_id            TEXT NOT NULL REFERENCES services(service_id),
+    telemetry_origin      TEXT NOT NULL CHECK (telemetry_origin IN ('measured', 'simulated', 'fixture')),
     summary               TEXT NOT NULL,
     status                TEXT NOT NULL CHECK (status IN (
                               'DETECTED', 'ATTRIBUTING', 'NEEDS_REVIEW', 'ATTRIBUTED',
@@ -381,6 +389,22 @@ CREATE TABLE operator_corrections (
 );
 CREATE INDEX idx_corrections_sig ON operator_corrections (signal_signature, created_at DESC);
 
+-- Explicit operator review labels used for R14 calibration reporting.
+CREATE TABLE learning_feedback (
+    feedback_id          TEXT PRIMARY KEY,
+    incident_id          TEXT NOT NULL REFERENCES incidents(id),
+    service_id           TEXT NOT NULL,
+    signal_signature     TEXT NOT NULL,
+    attribution_correct  BOOLEAN,
+    correct_abstention   BOOLEAN,
+    evidence_path_valid  BOOLEAN,
+    correction_id        TEXT,
+    feedback_json        JSONB NOT NULL,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_learning_feedback_signature
+    ON learning_feedback (signal_signature, created_at DESC);
+
 CREATE TABLE platform_alerts (
     alert_id         TEXT PRIMARY KEY,
     alert_name       TEXT NOT NULL CHECK (alert_name IN ('SLOBurnThresholdExceeded', 'WorkerStalledOrQueueBacklog', 'GitOpsSelfHealContention', 'TelemetryScrapeGapNoData')),
@@ -406,7 +430,7 @@ CREATE TABLE worker_heartbeats (
 
 ---
 
-## 3. Concurrency, Outbox Worker & SQLite Parity Rules
+## 3. Concurrency and in-memory test-store behavior
 
 1. **Multi-Instance Safe Worker Leasing (PostgreSQL):**
    ```sql
@@ -428,4 +452,10 @@ CREATE TABLE worker_heartbeats (
    ```
    - If the worker is killed mid-step, `locked_until` expires cleanly and the resumed worker re-acquires the job without duplicating executed actions (because the action executor checks `idempotency_records` inside its DB transaction).
 2. **State Projection Consistency:** Every write to `incidents` increments `version` and writes its matching `incident_events` record (and any `outbox_messages`) inside **one ACID transaction**.
-3. **Seed & Reset Script (`scripts/seed_db.py`):** Seeds the 8 challenge `services`, 6 demo `users`, default `slo_configs` from `slo.example.yaml`, initial 30-day `error_budgets`, and `runtime_controls`, with a `--reset` flag documented in `README.md`.
+3. **In-memory test store:** API and unit tests can inject the in-memory `AuditStore`
+   for isolated tests. It is not SQLite and is not shared across API processes; use
+   PostgreSQL for the multi-instance Docker topology.
+4. **R14 feedback:** `operator_corrections` stores reviewed changes that may influence
+   later matching decisions. `learning_feedback` stores explicit attribution,
+   abstention, and evidence-path review labels for calibration summaries. These are
+   operator records, not synthetic model-training labels.

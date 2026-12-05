@@ -16,6 +16,9 @@ dependencies = [
     "opentelemetry-api>=1.30.0",
     "opentelemetry-sdk>=1.30.0",
     "opentelemetry-exporter-otlp-proto-http>=1.30.0",
+    "scikit-learn>=1.6,<2",
+    "redis>=5.2,<7",
+    "xgboost-cpu>=3,<4",
 ]
 
 [dependency-groups]

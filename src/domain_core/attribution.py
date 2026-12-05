@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from domain_core.correlate import CorrelationReport
+from domain_core.learning import OperatorCorrectionRanker
 from domain_core.models import AttributionClaim, ChangeEvent, IncidentStatus, Severity
 from domain_core.slo import SLIReport
 
@@ -25,6 +26,8 @@ class AttributionCandidate:
     supporting_signals: tuple[str, ...]
     contradicting_signals: tuple[str, ...]
     actor_details: str
+    learning_adjustment: int = 0
+    learning_correction_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,7 @@ class AttributionResult:
     supporting_signals: tuple[str, ...]
     contradicting_signals: tuple[str, ...]
     influenced_by_corrections: tuple[str, ...] = ()
+    learning_example_count: int = 0
 
 
 def _is_numeric_drop(prev: str | None, cur: str | None) -> bool:
@@ -77,7 +81,9 @@ def _score_candidate(
     modes: tuple[str, ...],
     context: dict[str, Any],
     correlation: CorrelationReport,
-    correction_boosts: set[str],
+    ranker: OperatorCorrectionRanker,
+    service_id: str,
+    signal_signature: str,
 ) -> AttributionCandidate:
     score = 0
     supporting: list[str] = []
@@ -153,9 +159,20 @@ def _score_candidate(
             score += 85
             supporting.append(f"non-Git {ev.source} change matches upstream application 503 with infra/mesh unchanged")
 
-    if obj_name in correction_boosts or field in correction_boosts:
-        score += 40
-        supporting.append("prior operator correction boosted this candidate")
+    learning_score = ranker.score(
+        service_id=service_id,
+        signal_signature=signal_signature,
+        object_kind=ev.object_kind,
+        object_name=ev.object_name,
+        field=ev.field_path,
+    )
+    score += learning_score.adjustment
+    if learning_score.adjustment:
+        direction = "increased" if learning_score.adjustment > 0 else "decreased"
+        supporting.append(
+            f"R14 correction model {direction} this candidate by "
+            f"{learning_score.adjustment:+d} points from {ranker.example_count} reviewed examples"
+        )
 
     return AttributionCandidate(
         change_id=ev.commit_sha or ev.id,
@@ -168,6 +185,8 @@ def _score_candidate(
         supporting_signals=tuple(supporting),
         contradicting_signals=tuple(contradicting),
         actor_details=_format_actor(ev),
+        learning_adjustment=learning_score.adjustment,
+        learning_correction_ids=learning_score.correction_ids,
     )
 
 
@@ -329,19 +348,23 @@ def attribute_incident(
         )
 
     # Score & rank all 4-source change candidates by mechanism
-    correction_boosts: set[str] = set()
-    used_correction_ids: list[str] = []
-    for corr_rec in prior_corrections:
-        c_json = corr_rec.get("corrected_json", {})
-        if c_json.get("object_name"):
-            correction_boosts.add(str(c_json["object_name"]))
-        if c_json.get("field"):
-            correction_boosts.add(str(c_json["field"]))
-        if corr_rec.get("correction_id"):
-            used_correction_ids.append(str(corr_rec["correction_id"]))
+    signal_signature = str(
+        prior_corrections[0].get("signal_signature", "") if prior_corrections else ""
+    )
+    ranker = OperatorCorrectionRanker.train(list(prior_corrections))
 
     # Handle revert case (Scenario M): keep original broken commit & revert pair visible
-    scored = [_score_candidate(ev, modes, context, correlation, correction_boosts) for ev in changes]
+    scored = [
+        _score_candidate(ev, modes, context, correlation, ranker, service_id, signal_signature)
+        for ev in changes
+    ]
+    used_correction_ids = tuple(
+        dict.fromkeys(
+            correction_id
+            for candidate in scored
+            for correction_id in candidate.learning_correction_ids
+        )
+    )
     # Prefer positive mechanism candidates; among equal scores prefer latest commit on that field unless revert restored it
     scored.sort(key=lambda c: c.score, reverse=True)
 
@@ -360,7 +383,8 @@ def attribute_incident(
             blast_radius=blast_radius,
             supporting_signals=tuple(ev.id for ev in correlation.evidence_items[:4]),
             contradicting_signals=tuple(c.change_id for c in scored),
-            influenced_by_corrections=tuple(used_correction_ids),
+            influenced_by_corrections=used_correction_ids,
+            learning_example_count=ranker.example_count,
         )
 
     winner = scored[0]
@@ -430,5 +454,6 @@ def attribute_incident(
         blast_radius=blast_radius,
         supporting_signals=winner.supporting_signals,
         contradicting_signals=winner.contradicting_signals,
-        influenced_by_corrections=tuple(used_correction_ids),
+        influenced_by_corrections=used_correction_ids,
+        learning_example_count=ranker.example_count,
     )

@@ -60,9 +60,32 @@ def test_calibration_alerts_firing_and_clearing_and_pir_bundle() -> None:
     ]
 
     cal = compute_calibration_metrics(incidents, corrections=[], events=events)
-    assert cal["attribution_precision"] == 1.0
-    assert cal["correct_abstention_rate"] == 1.0
-    assert cal["evidence_path_validity"] == 1.0
+    assert cal["attribution_precision"] is None
+    assert cal["correct_abstention_rate"] is None
+    assert cal["evidence_path_validity"] is None
+
+    reviewed = compute_calibration_metrics(
+        incidents,
+        corrections=[],
+        events=events,
+        learning_feedback=[
+            {
+                "attribution_correct": False,
+                "correct_abstention": True,
+                "evidence_path_valid": True,
+            },
+            {
+                "attribution_correct": True,
+                "correct_abstention": None,
+                "evidence_path_valid": False,
+            },
+        ],
+    )
+    assert reviewed["attribution_precision"] == 0.5
+    assert reviewed["attribution_reviews"] == 2
+    assert reviewed["correct_abstention_rate"] == 1.0
+    assert reviewed["abstention_reviews"] == 1
+    assert reviewed["evidence_path_validity"] == 0.5
 
     # Stale worker + burning incident + contention + scrape gap -> all 4 alerts FIRING
     stale_hbs = [{"worker_id": "worker-1", "last_beat_at": (now - timedelta(seconds=25)).isoformat()}]

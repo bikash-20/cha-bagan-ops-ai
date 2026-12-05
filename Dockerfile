@@ -13,6 +13,7 @@ RUN uv sync --no-dev --frozen --no-install-project
 COPY config ./config
 COPY db ./db
 COPY fixtures ./fixtures
+COPY models ./models
 COPY src ./src
 
 RUN uv sync --no-dev --frozen

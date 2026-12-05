@@ -1,134 +1,236 @@
-# System Architecture (`architecture.md`)
+# System Architecture
 
-**Style:** Hexagonal Architecture (Ports & Adapters) + Event Sourcing / CQRS + Transactional Outbox  
-**Scope:** Full Part I + Part II (`R1–R17`)  
-**Terminology:** Aligned strictly with [`CONTEXT.md`](CONTEXT.md) and `codebase-design` (`module`, `interface`, `implementation`, `depth`, `seam`, `adapter`, `leverage`, `locality`).
+This document describes the **current repository implementation**, not an aspirational
+design. Runtime topology and API behavior are defined by
+[`docker-compose.app.yml`](../docker-compose.app.yml), [`src/api/main.py`](../src/api/main.py),
+and [`src/api/container.py`](../src/api/container.py). Product requirements remain in
+[`prd.md`](prd.md).
 
----
+## 1. System context
 
-## 1. C4 Context Diagram
-
-```mermaid
-flowchart TB
-    SRE["On-Call SRE / Platform Engineer / Service Owner / Eng Manager"]
-    Platform["CHA-BAGAN OPS AI Platform<br/>(HA FastAPI x2, Worker, React Console)"]
-    MeshTelemetry["Local Telemetry Stack (stack/)<br/>OTel Collector -> Prometheus, Loki, Tempo, Grafana"]
-    Fixtures["Telemetry Fixtures & Generators<br/>(A-H, Corrected, I-Q, 10 Variants, R)"]
-    ChangeSources["4 Change Sources<br/>Git (infra/mesh, infra/services), GitOps (Argo/Flux), K8s Audit, flagd"]
-    Ollama["Local Ollama (macOS)<br/>llama3.2:3b ($0 primary)"]
-    OpenRouter["OpenRouter API<br/>(Cloud Tier 1 Fallback)"]
-    Grok["Grok / xAI API<br/>(Cloud Tier 2 Fallback)"]
-    GitTarget["Local Git Repo & Simulated Cluster<br/>(PR Saga & Remediation Targets)"]
-
-    SRE -->|"Monitors SLOs, reviews attributions, approves L2 actions, toggles Kill Switch"| Platform
-    Fixtures -->|"Replay OTLP / OpenMetrics / Fixture JSON"| MeshTelemetry
-    Fixtures -->|"Offline direct fixture adapter"| Platform
-    MeshTelemetry -->|"PromQL, LogQL, TraceQL"| Platform
-    ChangeSources -->|"4-source change stream"| Platform
-    Platform -->|"Self OTel traces, metrics, logs"| MeshTelemetry
-    Platform -->|"Primary local reasoning"| Ollama
-    Platform -->|"Fallback on local timeout/breaker"| OpenRouter
-    Platform -->|"Fallback on Tier 1 failure"| Grok
-    Platform -->|"Opens revert PR / field-level patch / cluster sim"| GitTarget
-```
-
----
-
-## 2. C4 Container Diagram (R17 HA + Hybrid macOS/Docker Topology)
+CHA-BAGAN OPS AI is a local incident-operations demo. Operators use the web console to
+review measured or simulated telemetry, inspect evidence, get a bounded analysis, and
+make safety-gated decisions. The demo does not connect to a production cluster by
+default.
 
 ```mermaid
 flowchart LR
-    subgraph Host["Native macOS Host"]
-        UI["Operator Console<br/>React 19 + Vite + TS (:5173)"]
-        Ollama["Ollama Runtime<br/>llama3.2:3b (:11434)"]
-    end
+    Operator["Operator / Observer"]
+    Browser["Next.js 16 + React 19 console<br/>/, /ops, /simulate, /demo, /admin"]
+    API["FastAPI incident platform"]
+    Fixtures["Fixture and simulated telemetry"]
+    OTel["Optional Prometheus / Loki / Tempo / OTLP"]
+    LLM["Configured reasoning providers<br/>Ollama → OpenRouter → Grok → Rules"]
+    Models["Versioned model artifacts<br/>Synthetic-trained advisories"]
+    PG[("PostgreSQL<br/>Incidents, events, corrections, feedback")]
+    Redis[("Optional Redis<br/>Prediction cache only")]
+    Git["Local Git PR adapter<br/>only when explicitly selected"]
 
-    subgraph CloudOpt["Optional Free/Keyed Cloud Fallbacks"]
-        OR["OpenRouter API"]
-        Grok["Grok (xAI) API"]
-    end
-
-    subgraph DockerHA["Docker: R17 Platform HA Cluster"]
-        LB["nginx Load Balancer (:8080)<br/>stack/lb/nginx.conf"]
-        API1["Platform API #1<br/>FastAPI (:8001)"]
-        API2["Platform API #2<br/>FastAPI (:8002)"]
-        Worker["Async Outbox & Agent Worker<br/>(Separate Container/Process)"]
-        PG[("PostgreSQL 16 (:5432)<br/>Events, Projections, Outbox, Idempotency")]
-        GitRepo[("Local Bare Git Repo<br/>infra/mesh & infra/services")]
-    end
-
-    subgraph OTelStack["Docker: Telemetry Stack (stack/)"]
-        OTel["OTel Collector (:4317/:4318/:8889)"]
-        Prom["Prometheus (:9090)"]
-        Loki["Loki (:3100)"]
-        Tempo["Tempo (:3200)"]
-        Graf["Grafana (:3000)"]
-    end
-
-    UI -->|"/api/* -> :8080"| LB
-    LB -->|"health-checked round-robin"| API1
-    LB -->|"health-checked round-robin"| API2
-    API1 <--> PG
-    API2 <--> PG
-    Worker <-->|"FOR UPDATE SKIP LOCKED"| PG
-    API1 & API2 & Worker -->|"Self OTel + /metrics"| OTel
-    OTel --> Prom & Loki & Tempo
-    Prom & Loki & Tempo --> Graf
-    API1 & API2 & Worker -->|"PromQL / LogQL / TraceQL"| Prom & Loki & Tempo
-    Worker -->|"Tier 1: host.docker.internal:11434"| Ollama
-    Worker -->|"Tier 2 Fallback"| OR
-    Worker -->|"Tier 3 Fallback"| Grok
-    Worker -->|"Git PR Saga"| GitRepo
+    Operator --> Browser
+    Browser --> API
+    API --> Fixtures
+    API -. "live mode" .-> OTel
+    API --> LLM
+    API --> Models
+    API --> PG
+    API -. "optional cache" .-> Redis
+    API -. "selected remediation adapter" .-> Git
 ```
 
----
+`[MEASURED]`, `[SIMULATED]`, and fixture-origin data are kept distinguishable in API
+responses and the UI. The `/demo` and `/simulate` workflows create simulated inputs;
+they do not become measured telemetry.
 
-## 3. Hexagonal Seams & Module Boundaries (`problem.md` §19)
+## 2. Runtime topology
 
-`domain_core` owns every seam interface (`ports/`). All outer adapters implement those interfaces and translate external schemas at the Anti-Corruption Layer (`adapters/`). **Zero external dependencies may enter `domain_core`.**
+The normal Docker deployment is defined in
+[`docker-compose.app.yml`](../docker-compose.app.yml):
 
-### 3.1 Ports Owned by Core
+```mermaid
+flowchart LR
+    User["Browser"]
+    Web["Next.js web container<br/>port 3000"]
+    LB["nginx load balancer<br/>port 8080"]
+    API1["FastAPI api-1<br/>port 8001"]
+    API2["FastAPI api-2<br/>port 8002"]
+    Worker["Outbox worker"]
+    PG[("PostgreSQL 16<br/>port 5432")]
+    Redis[("Redis 7<br/>internal network")]
+    HostOTel["Optional host telemetry<br/>Prometheus / Loki / Tempo / OTLP"]
 
-| Port | Direction | Interface Responsibility | Concrete Adapters |
-|---|---|---|---|
-| `IncidentCommand` | **Driving** | Execute pipeline evaluation, query projections, apply attribution/plan/approval/action/verification/closure commands | FastAPI REST (`api/`), CLI Acceptance Harness (`tests/`) |
-| `MetricsQuery` | **Driven** | Query request-observation slices, metric series, 72h counters, histogram buckets, scrape gaps, and PromQL expressions | `FixtureMetricsAdapter`, `PrometheusMetricsAdapter` |
-| `LogQuery` | **Driven** | Query normalized proxy/app log lines by service, window, `trace_id`, `request_id`, `response_flags` | `FixtureLogAdapter`, `LokiLogAdapter` |
-| `TraceQuery` | **Driven** | Fetch spans by `trace_id`, detect orphan `CLIENT` spans without `SERVER` spans, verify TraceQL links | `FixtureTraceAdapter`, `TempoTraceAdapter` |
-| `ChangeEvent` | **Driven** | Fetch sorted change events across `git`, `gitops`, `k8s_audit`, `feature_flag` with `commit/merge/sync` times | `FixtureChangeAdapter`, `LiveFourSourceChangeAdapter` |
-| `Remediation` | **Driven** | Dry-run, execute, verify sync, and compensate (`undo`) remediation steps | `SimulatedClusterAdapter`, `GitPullRequestAdapter` |
-| `Reasoning` | **Driven** | Execute single bounded agent turn producing structured tool call / causal narrative | `CascadeReasoningAdapter (Ollama -> OpenRouter -> Grok -> Rules)`, `OllamaAdapter`, `OpenRouterAdapter`, `GrokAdapter`, `RulesAdapter`, `FaultAdapter` |
-| `Notification` | **Driven** | Dispatch alerts, approval requests, escalations, and closures | `DomainEventBusNotifier`, `WebhookNotifier` |
-| `AuditStore` | **Driven** | Atomic transaction over `incident_events`, `incidents` projection, `idempotency_records`, `outbox_messages`, `agent_trajectories`, `operator_corrections` | `PostgresAuditStore`, `InMemorySQLiteAuditStore` |
-| `Clock` | **Driven** | Provide UTC `now()` for human-recency windows, hold periods, and timeouts | `SystemUTCClock`, `FrozenDeterministicClock` |
+    User --> Web
+    Web -->|"Next.js rewrites /api/v1/*"| LB
+    LB --> API1
+    LB --> API2
+    API1 --> PG
+    API2 --> PG
+    Worker --> PG
+    API1 -. "REDIS_URL" .-> Redis
+    API2 -. "REDIS_URL" .-> Redis
+    API1 -. "optional live adapters" .-> HostOTel
+    API2 -. "optional live adapters" .-> HostOTel
+```
 
----
+The Compose defaults publish the web console on `3000`, nginx on `8080`, APIs on
+`8001`/`8002`, and PostgreSQL on `5432`. Host-port variables such as `WEB_HOST_PORT`
+and `LB_HOST_PORT` can be set when those defaults conflict with another local service.
+Redis has no published host port. The web image sets `BACKEND_URL=http://lb:8080`;
+native development defaults to `http://127.0.0.1:8001`.
 
-## 4. Mapping All 10 Mandatory Design Patterns
+The optional observability services are defined separately in
+[`stack/docker-compose.yml`](../stack/docker-compose.yml). Fixture adapters are the
+default. Selecting the live telemetry source uses the Prometheus, Loki, and Tempo
+adapters; telemetry availability is not required for fixture-based workflows.
 
-| # | Pattern | Exact Module Implementation | How Judges Verify |
-|---|---|---|---|
-| 1 | **Pipes & Filters** | `domain_core/agent/pipeline.py`: 8 typed stages (`Collect -> Observe -> Correlate -> Attribute -> Decide -> Remediate -> Verify -> Learn`) | Each stage accepts typed input, returns typed `StageOutcome` with optional early exit reason (`no_burn`, `insufficient_evidence`, `human_hold`). |
-| 2 | **Strategy + Specification** | `domain_core/slo/strategies.py`: Composable `ExclusionSpec`, `BudgetingStrategy` (`Occurrences` vs `Timeslices`), `LadderPolicy`, `AutonomyPolicy` | Config swap (`99.9% -> 99%`, toggle exclusion) changes outputs deterministically and prints self-explanation (`"removed 4,242 requests: rollout = canary"`). |
-| 3 | **Chain of Responsibility** | `domain_core/safety/chain.py`: `HumanRecencyGuard -> EmergencyRecordGuard -> SelfHealOwnershipGuard -> SyncWindowGuard -> IdempotencyGuard -> BlastRadiusGuard -> AutonomyLevelGuard -> ApprovalGuard` | Refusal cites exact blocking guard; adding a new guard appends to chain without editing existing guards. |
-| 4 | **State** | `domain_core/lifecycle/state_machine.py`: Strict transition table (`ALLOWED_TRANSITIONS`) & invariants (`RESOLVED` unreachable without `recovery_verified`) | Invalid transitions raise `InvalidTransitionError` (`409`) by construction. |
-| 5 | **Command + Saga** | `domain_core/saga/remediation_saga.py`: `SagaStep(name, idempotency_key, precondition, execute, compensate)` | Multi-step Git PR flow runs reverse compensations (`close_pr <- restore_prev_revision <- reenable_autosync`) if sync/CI fails. |
-| 6 | **Transactional Outbox** | `adapters/persistence/postgres_store.py` + `worker/outbox_runner.py` | Action dispatch & notifications stored inside same DB transaction as state change; worker leases via `FOR UPDATE SKIP LOCKED`. |
-| 7 | **Event Sourcing + CQRS** | `domain_core/lifecycle/projector.py` + `incident_events` table | Replay test reconstructs `Incident` & `AgentTrajectory` identically from `incident_events` stream. |
-| 8 | **Anti-Corruption Layer (ACL)** | `adapters/telemetry/acl.py` & `adapters/reasoning/acl.py` | Normalizes `http.status_code` -> `http.response.status_code`, `Service_Name` -> `service.name`, Envoy TEXT logs -> structured flags, raw LLM text -> schema-checked JSON. |
-| 9 | **Circuit Breaker, Bulkhead, Retry Budget** | `adapters/resilience.py` | Wraps every outbound adapter (`Ollama`, `OpenRouter`, `Grok`, `Prom`, `Loki`, `Tempo`). 3 consecutive failures open breaker for 30s -> fast failover down the cascade without blocking sibling adapters. |
-| 10 | **Observer / Domain Events** | `domain_core/events.py` | Stages emit domain events (`StageCompleted`, `StateChanged`, `GuardrailBlocked`); `AuditStore`, `Notifier`, and SSE UI stream subscribe without domain stages calling UI/HTTP directly. |
+## 3. Application boundaries
 
----
+```mermaid
+flowchart TB
+    UI["web/src/app and web/src/components"]
+    Driving["src/api<br/>FastAPI routes, auth, composition"]
+    Core["src/domain_core<br/>SLO, correlation, attribution,<br/>lifecycle, safety, learning"]
+    Ports["src/ports<br/>Driving and driven Protocols"]
+    Adapters["src/adapters<br/>persistence, telemetry, reasoning,<br/>remediation, ML, resilience"]
+    Worker["src/worker<br/>outbox consumer"]
 
-## 5. AST Architecture Boundary Enforcement
+    UI --> Driving
+    Driving --> Core
+    Driving --> Ports
+    Adapters --> Ports
+    Worker --> Adapters
+    Core -. "no framework or infrastructure imports" .-> Ports
+```
 
-`tests/architecture/test_hexagonal_boundary.py` parses every `.py` file under `packages/domain_core/` and `packages/ports/` with Python's `ast` module and fails the test run if any import references:
-- `fastapi`, `starlette`, `pydantic`, `uvicorn`
-- `sqlalchemy`, `psycopg`, `psycopg2`, `sqlite3`, `alembic`
-- `httpx`, `requests`, `urllib`, `aiohttp`
-- `openai`, `anthropic`, `ollama`, `litellm`, `langchain`
-- `prometheus_client`, `opentelemetry`, `git`, `kubernetes`
-- `adapters`, `api`, `worker`
+| Area | Responsibilities | Main implementation |
+|---|---|---|
+| Web console | Route-level workspaces, shared navigation/persona state, API calls, clear provenance and safety explanations | [`web/src/app/`](../web/src/app/), [`web/src/components/`](../web/src/components/) |
+| API and composition | REST contract, JWT demo personas, request validation, dependency wiring, adapter selection | [`src/api/main.py`](../src/api/main.py), [`src/api/auth.py`](../src/api/auth.py), [`src/api/container.py`](../src/api/container.py) |
+| Domain core | SLO calculation, observe/correlate, attribution, lifecycle transitions, guardrails, safety chain, recovery saga, calibration and correction ranking | [`src/domain_core/`](../src/domain_core/) |
+| Ports | Interfaces between domain/application logic and infrastructure | [`src/ports/`](../src/ports/) |
+| Adapters | Fixture/live telemetry, provider cascade, PostgreSQL/in-memory storage, remediation adapters, ML inference/cache | [`src/adapters/`](../src/adapters/) |
+| Worker | Processes persisted background work and reports its heartbeat | [`src/worker/main.py`](../src/worker/main.py) |
+| Persistence schema | PostgreSQL tables for incidents, telemetry, audit, plans, corrections, feedback and worker/outbox state | Ordered SQL files in [`db/migrations/`](../db/migrations/) |
 
-This guarantees `domain_core` remains 100% pure, fast to unit test, and framework-agnostic.
+The architecture boundary test checks `src/domain_core/` and `src/ports/` for
+infrastructure imports: [`tests/architecture/test_hexagonal_boundary.py`](../tests/architecture/test_hexagonal_boundary.py).
+
+## 4. Incident decision flow
+
+The operator-facing incident lifecycle is:
+
+```text
+Collect → Observe → Correlate → Attribute → Safety Gate
+        → Remediate → Verify → Learn
+```
+
+1. **Collect:** Load a fixture, submit a bounded `/demo` telemetry request, inject a
+   `/simulate` fault, or explicitly select live telemetry.
+2. **Observe:** Calculate service-level availability/latency indicators and severity
+   from the input measurements and configured objectives. Severity is derived by the
+   backend; demo users do not choose it.
+3. **Correlate:** Compare metrics, logs, traces, and available changes. Missing or
+   inconsistent evidence remains visible as a gap.
+4. **Attribute:** Produce a deterministic evidence-backed cause or abstain when the
+   evidence is inadequate. The optional root-cause model can reorder supported
+   candidates, but does not create evidence or replace the deterministic decision.
+5. **Safety Gate:** Apply role, autonomy, kill-switch, approval, and safety-chain
+   constraints before any action.
+6. **Remediate:** Propose a plan; execution uses the selected adapter. The default is
+   simulated. The Git PR adapter is a separate, explicit choice and may write to a
+   local Git repository.
+7. **Verify:** Track cause removal and symptom recovery separately. A proposed repair
+   is not an executed repair, and a removed cause alone does not close an incident.
+8. **Learn:** Record operator feedback/corrections and make eligible corrections
+   available to later matching decisions.
+
+The structured agent explanation is a six-phase trace (`collect`, `observe`,
+`correlate`, `reason`, `validate`, `decide`) attached to an incident analysis. It is
+not the same thing as the eight-stage incident lifecycle and does not authorize or
+execute a repair by itself. See
+[`src/domain_core/agent_pipeline.py`](../src/domain_core/agent_pipeline.py).
+
+Incident and action history is persisted with the incident state. In the Docker HA
+deployment PostgreSQL is shared by both API instances and the worker. Unit/API tests
+can use the in-memory store. Redis is not used as a message broker or source of truth.
+
+## 5. Frontend workspaces
+
+| Route | Purpose | Typical workflow |
+|---|---|---|
+| [`/`](../web/src/app/page.tsx) | Overview, service topology, current incidents and quick scenario entry points | Choose a service or scenario, then open its incident in Operations |
+| [`/ops`](../web/src/app/ops/page.tsx) | Main investigation and incident lifecycle workspace | Load a scenario, inspect SLI and evidence, review attribution, follow safety-gated plan through verification |
+| [`/simulate`](../web/src/app/simulate/page.tsx) | Controlled synthetic fault injection | Choose service/fault, submit, inspect generated transaction and incident results |
+| [`/demo`](../web/src/app/demo/page.tsx) | Two-person end-to-end proof from frontend input to backend analysis | Operator submits telemetry; read-only `ENGINEERING_MANAGER` observes the result/history |
+| [`/admin`](../web/src/app/admin/page.tsx) | Platform health, alerts, R14 calibration, experimental ML, cache status and security feed | Review operational status and optionally submit operator-supplied metrics to the failure-prediction advisory |
+
+The shared navigation provides persona selection, theme, command palette, and the
+role-protected kill switch. Error, offline, slow-request, and dependency-degraded
+states are presented in the UI rather than being represented as successful data.
+The step-by-step screenshots and test instructions are in the
+[`frontend user guide`](frontend-user-guide.pdf) and [`USER_GUIDE.md`](../USER_GUIDE.md).
+
+## 6. Experimental ML and R14 learning
+
+The ML models are separate advisory adapters; the deterministic incident pipeline
+remains authoritative.
+
+```mermaid
+flowchart LR
+    Candidate["Evidence-supported change candidates"] --> RF["Random Forest / XGBoost ranker"]
+    RF --> Advisory["Separate root-cause advisory<br/>may reorder supplied candidates"]
+    Operator["Operator-entered current metrics<br/>and 5-minute deltas"] --> XGB["XGBoost deterioration predictor"]
+    XGB --> Risk["15-minute advisory score"]
+    RF --> Cache["Optional Redis cache<br/>version + normalized-input hash"]
+    XGB --> Cache
+    Feedback["Explicit operator labels/corrections"] --> Ranker["R14 interpretable correction ranker"]
+    Ranker --> Later["Later matching candidate ordering"]
+```
+
+- Training rows and holdouts are synthetic, versioned artifacts are under
+  [`models/`](../models/), and source datasets are under [`datasets/ml/`](../datasets/ml/).
+  Metrics describe performance on the synthetic generator only. See
+  [`ml-experiments.md`](ml-experiments.md) for counts, training procedure and holdout
+  results.
+- Root-cause ML only reranks candidates already supported by independent evidence.
+  It cannot invent evidence, establish the final attribution, change an abstention,
+  or pass the safety gate.
+- The failure predictor accepts operator-entered metrics; it is not automatically
+  fed from live Prometheus and does not trigger remediation.
+- If `REDIS_URL` is unset, the prediction cache is disabled. Redis errors are logged
+  and inference continues without a cache. Keys include the model version and a hash
+  of normalized input; root-cause and failure predictions use separate TTLs.
+- Stage 8 R14 is a separate feedback loop: explicit operator labels support
+  calibration reporting, while saved attribution corrections train the
+  interpretable correction ranker. Synthetic ML labels are not treated as operator
+  feedback or ground truth.
+
+## 7. Persistence and trust boundaries
+
+- PostgreSQL stores incidents, append-only incident events, plans, trajectories,
+  idempotency records, outbox work, runtime controls, operator corrections and
+  learning feedback. See [`db.md`](db.md) and the migration for the exact schema.
+- Redis stores expiring prediction results only; loss or unavailability does not
+  lose incident state or change a decision.
+- Fixture/demo/fault-lab data is explicitly synthetic or fixture-origin. Live
+  telemetry is labelled measured. Model artifacts and all telemetry text are
+  untrusted inputs; model output cannot override human approval, autonomy or the
+  kill switch.
+- The default remediation adapter is simulated. Do not select the Git PR adapter in
+  a live environment without understanding its local repository side effects.
+
+## 8. Verification and related documentation
+
+The current automated suites live under `tests/architecture/`, `tests/unit/`,
+`tests/contracts/`, and `tests/api/`. Run them with:
+
+```bash
+uv run pytest
+uv run ruff check src tests
+cd web && npm run lint && npm run build
+```
+
+For Docker startup, service addresses and safe end-to-end workflows, see
+[`README.md`](../README.md), [`SWAGGER.md`](../SWAGGER.md), and
+[`USER_GUIDE.md`](../USER_GUIDE.md). The API paths are also listed in
+[`api-contract.md`](api-contract.md); the live OpenAPI document at `/openapi.json`
+is authoritative for request and response schemas.

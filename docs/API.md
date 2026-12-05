@@ -5,6 +5,7 @@
 - **No organiser-hosted API.** There is no mesh, GitOps, telemetry or model API to call. Everything runs on your own machines (statement Sections 1 and 11).
 - **Telemetry** comes from `fixtures/` (Part I) and, for Part II, through the free local stack in `stack/` (Collector, Prometheus, Loki, Tempo, Grafana). See `stack/README.md`.
 - **The suggested API below is for your own application.** Equivalent server actions, internal functions or another architecture are acceptable. Exact HTTP codes and routes are not separately scored; the observable workflow and the handling of invalid actions are.
+- For the **current CHA-BAGAN implementation**, use [`api-contract.md`](api-contract.md) and the running FastAPI schema at `/openapi.json`; the suggested challenge endpoints below are not an exact route inventory for this repository.
 
 ## Model access (AI)
 

@@ -19,7 +19,7 @@ from domain_core.models import TrajectoryStep
 
 
 class PostgresAuditStore:
-    """Multi-instance PostgreSQL store backed by db/migrations/001_initial_schema.sql."""
+    """Multi-instance PostgreSQL store backed by ordered SQL migrations."""
 
     def __init__(self, database_url: str, root_dir: Path | None = None, pool_size: int = 20) -> None:
         self.database_url = database_url
@@ -62,13 +62,14 @@ class PostgresAuditStore:
             self._sem.release()
 
     def _bootstrap_schema(self) -> None:
-        ddl_path = self.root_dir / "db" / "migrations" / "001_initial_schema.sql"
-        if not ddl_path.exists():
+        migrations_dir = self.root_dir / "db" / "migrations"
+        migration_paths = sorted(migrations_dir.glob("*.sql"))
+        if not migration_paths:
             return
-        ddl = ddl_path.read_text(encoding="utf-8")
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(8402026)")
-            cur.execute(ddl)
+            for migration_path in migration_paths:
+                cur.execute(migration_path.read_text(encoding="utf-8"))
             # Seed challenge services so foreign keys on incidents/error_budgets always succeed
             services = [
                 ("payments-api", "Payments API", "TEAM-PAYMENTS", True, ["ledger-service", "kyc-service", "fx-rates-service"]),
@@ -115,7 +116,7 @@ class PostgresAuditStore:
             "severity_changed", "plan_proposed", "approval_requested", "action_executed",
             "action_replayed", "action_refused", "recovery_verified", "incident_resolved",
             "incident_escalated", "incident_reopened", "prompt_injection_detected",
-            "guardrail_rejected", "correction_recorded",
+            "guardrail_rejected", "correction_recorded", "demo_run_completed",
         }
         mapped_type = ev_type if ev_type in allowed else "indicator_computed"
         payload = dict(event.get("payload") or {})
@@ -261,7 +262,7 @@ class PostgresAuditStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT correction_id, incident_id, signal_signature, original_json, corrected_json, rationale, actor_id AS actor
+                SELECT correction_id, incident_id, correction_type, service_id, signal_signature, original_json, corrected_json, rationale, actor_id AS actor
                 FROM operator_corrections
                 WHERE signal_signature = %s
                 ORDER BY created_at ASC
@@ -274,7 +275,7 @@ class PostgresAuditStore:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT correction_id, incident_id, signal_signature, original_json, corrected_json, rationale, actor_id AS actor
+                SELECT correction_id, incident_id, correction_type, service_id, signal_signature, original_json, corrected_json, rationale, actor_id AS actor
                 FROM operator_corrections
                 ORDER BY created_at ASC
                 """
@@ -303,6 +304,60 @@ class PostgresAuditStore:
                     str(correction.get("rationale", "")),
                     str(correction.get("actor", "operator")),
                     str(correction.get("actor_role", "SRE_ONCALL")),
+                ),
+            )
+            conn.commit()
+
+    def list_learning_feedback(self) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT feedback_id, incident_id, service_id, signal_signature,
+                       attribution_correct, correct_abstention, evidence_path_valid,
+                       correction_id, feedback_json, created_at
+                FROM learning_feedback
+                ORDER BY created_at ASC
+                """
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                **(row["feedback_json"] or {}),
+                "feedback_id": row["feedback_id"],
+                "incident_id": row["incident_id"],
+                "service_id": row["service_id"],
+                "signal_signature": row["signal_signature"],
+                "attribution_correct": row["attribution_correct"],
+                "correct_abstention": row["correct_abstention"],
+                "evidence_path_valid": row["evidence_path_valid"],
+                "correction_id": row["correction_id"],
+                "created_at": row["created_at"].isoformat(),
+            }
+            for row in rows
+        ]
+
+    def add_learning_feedback(self, feedback: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO learning_feedback (
+                    feedback_id, incident_id, service_id, signal_signature,
+                    attribution_correct, correct_abstention, evidence_path_valid,
+                    correction_id, feedback_json
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (feedback_id) DO NOTHING
+                """,
+                (
+                    feedback["feedback_id"],
+                    feedback["incident_id"],
+                    feedback["service_id"],
+                    feedback["signal_signature"],
+                    feedback.get("attribution_correct"),
+                    feedback.get("correct_abstention"),
+                    feedback.get("evidence_path_valid"),
+                    feedback.get("correction_id"),
+                    json.dumps(feedback, default=str),
                 ),
             )
             conn.commit()

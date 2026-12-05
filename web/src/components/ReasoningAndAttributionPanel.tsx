@@ -27,9 +27,11 @@ export function ReasoningAndAttributionPanel({
   const claim = incident.attributed_cause;
   const trace = incident.reasoning_trace;
   const candidates = incident.ranked_candidates ?? [];
+  const mlAdvisory = incident.root_cause_ml_advisory;
 
   const [busyMode, setBusyMode] = useState<string | null>(null);
   const [rationale, setRationale] = useState("Verified correlated telemetry and change diff");
+  const [abstentionReview, setAbstentionReview] = useState<"unreviewed" | "correct" | "incorrect">("unreviewed");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [showCandidates, setShowCandidates] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -77,6 +79,10 @@ export function ReasoningAndAttributionPanel({
         token,
         body: JSON.stringify({
           decision,
+          abstention_correct:
+            decision === "decline" && abstentionReview !== "unreviewed"
+              ? abstentionReview === "correct"
+              : null,
           object_kind: claim?.object_kind ?? "DestinationRule",
           object_name: useOverrides ? editObject.trim() : (claim?.object_name ?? incident.service_id),
           field: useOverrides
@@ -191,9 +197,9 @@ export function ReasoningAndAttributionPanel({
             <span className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
               Grounded Evidence IDs:
             </span>
-            {claim.evidence_ids.map((eid) => (
+            {claim.evidence_ids.map((eid, evidenceIndex) => (
               <span
-                key={eid}
+                key={`${eid}-${evidenceIndex}`}
                 className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-300"
               >
                 {eid}
@@ -288,8 +294,70 @@ export function ReasoningAndAttributionPanel({
         </div>
       )}
 
+      {mlAdvisory && (
+        <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/25 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-sky-950 dark:text-sky-200">
+              <BrainCircuit className="h-4 w-4" aria-hidden="true" />
+              Experimental Root-Cause Ranking
+            </div>
+            <span className="rounded border border-sky-300 dark:border-sky-700 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+              {mlAdvisory.training_data_origin ?? "SIMULATED"} · advisory only
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+            {mlAdvisory.status === "ranked"
+              ? `The ${mlAdvisory.model ?? "ML"} model reorders only candidates that already have independent evidence. These scores are not calibrated confidence and do not change the rule-based attribution, abstention, approval, or safety decision.`
+              : "No evidence-backed candidates were available for the model. The system abstained from ML ranking rather than inventing a cause."}
+          </p>
+          {mlAdvisory.status === "ranked" && (
+            <div className="space-y-1.5">
+              {mlAdvisory.ranked_candidates.slice(0, 3).map((candidate) => (
+                <div
+                  key={`${candidate.candidate_id}-${candidate.field_path}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-sky-100 dark:border-sky-900 bg-white/70 dark:bg-slate-900/60 px-2 py-1.5 text-[11px]"
+                >
+                  <span className="min-w-0 text-slate-800 dark:text-slate-200">
+                    <strong>#{candidate.model_rank}</strong> {candidate.object_label} · {candidate.field_path}
+                    <span className="ml-1 text-slate-500 dark:text-slate-400">
+                      (rule rank #{candidate.original_rank})
+                    </span>
+                  </span>
+                  <span className="font-mono font-semibold text-sky-800 dark:text-sky-300">
+                    score {(candidate.model_probability * 100).toFixed(1)}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {mlAdvisory.model_version && (
+            <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              {mlAdvisory.model_version} · synthetic training and holdout only
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Confirm / Decline / Operator Correction Controls */}
       <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="abstention-review" className="font-semibold text-slate-700 dark:text-slate-300">
+            If declining, was abstaining the right call?
+          </label>
+          <select
+            id="abstention-review"
+            value={abstentionReview}
+            onChange={(event) => setAbstentionReview(event.target.value as "unreviewed" | "correct" | "incorrect")}
+            className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-800 dark:text-slate-200"
+          >
+            <option value="unreviewed">Not reviewed</option>
+            <option value="correct">Yes — evidence was insufficient</option>
+            <option value="incorrect">No — the agent should have attributed</option>
+          </select>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            The system records unknown when you leave this unreviewed.
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
@@ -450,6 +518,60 @@ export function ReasoningAndAttributionPanel({
 
         {trace && (
           <div className="space-y-2">
+            {trace.agent_pipeline && (
+              <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      How the agent reached its decision
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                      {trace.agent_pipeline.recommendation}
+                    </p>
+                  </div>
+                  <span className="rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-2 py-1 font-mono text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                    {trace.agent_pipeline.run_status.replaceAll("_", " ").toUpperCase()}
+                  </span>
+                </div>
+                <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {trace.agent_pipeline.phases.map((phase) => (
+                    <li
+                      key={phase.key}
+                      className={`rounded-md border p-2.5 ${
+                        phase.status === "blocked"
+                          ? "border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40"
+                          : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                          {phase.label}
+                        </span>
+                        <span className="font-mono text-[9px] uppercase text-slate-500 dark:text-slate-400">
+                          {phase.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                        {phase.summary}
+                      </p>
+                      {phase.evidence_ids.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {phase.evidence_ids.slice(0, 5).map((eid, eidIdx) => (
+                            <span
+                              key={`${eid}-${eidIdx}`}
+                              className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 dark:text-slate-300"
+                            >
+                              {eid}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
             {trace.guardrail_checks.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {trace.guardrail_checks.map((g, i) => (

@@ -1,10 +1,14 @@
 # CHA-BAGAN OPS AI — Comprehensive Engineering Plan (`plan.md`)
 
-> **Planning Gate Document** (per `agent.md` Section 3, tailored to `problem.md` and `pset_final`).  
+> **Historical planning baseline** for the CHA-BAGAN OPS AI requirements. References below to the challenge kit are preserved as planning history, not runtime paths.
 > **Scope:** Complete **Part I + Part II** build (**R1–R17**, Scenarios **A–R**, and **10 Part II variants**).  
 > **LLM Stack:** Local **Ollama (`llama3.2:3b`)** → **OpenRouter** fallback → **Grok (xAI)** fallback → **Deterministic Rules** fallback (plus **`fault`** adapter for Scenario R).  
 > **Voice Scope:** Excluded (`no voice` — 100% effort focused on core reliability, AI guardrails, HA/OTel engineering, and UI/UX craft).  
-> **Status:** Spec suite authored for review — **no application code written yet.**
+> **Status:** Historical time-boxed planning baseline. Application code and the
+> current runtime are implemented; this file is not a completion report. Use
+> [`architecture.md`](architecture.md), [`test-matrix.md`](test-matrix.md), and
+> [`ml-experiments.md`](ml-experiments.md) for the as-built system and verified
+> limitations.
 
 ---
 
@@ -12,23 +16,23 @@
 
 | Document | Purpose |
 |---|---|
-| [`CONTEXT.md`](CONTEXT.md) | Canonical domain glossary (`_Avoid_` aliases, zero implementation leaks) |
+| [`CONTEXT.md`](../CONTEXT.md) | Canonical domain glossary (`_Avoid_` aliases, zero implementation leaks) |
 | [`prd.md`](prd.md) | Product Requirements Document: personas, RBAC, R1–R17 specs, UI states, acceptance criteria |
-| [`architecture.md`](architecture.md) | C4 Context & Container diagrams, Hexagonal seams, 10 design patterns, R17 HA & LLM cascade topology |
-| [`db.md`](db.md) | PostgreSQL DDL (+ SQLite unit parity), Event Sourcing + CQRS projections, Transactional Outbox, Idempotency |
+| [`architecture.md`](architecture.md) | As-built route map, Hexagonal boundaries, R17 HA topology, R14 feedback, and experimental ML data flow |
+| [`db.md`](db.md) | PostgreSQL DDL, in-memory test store, Event Sourcing/CQRS data, Transactional Outbox, Idempotency |
 | [`api-contract.md`](api-contract.md) | REST endpoints, §12 5-step validation order, exact `409` taxonomy, JSON payloads, SSE/polling |
-| [`agent-guardrails-spec.md`](agent-guardrails-spec.md) | Bounded agent loop, `Ollama -> OpenRouter -> Grok -> Rules` cascade, typed tools, 5 code guardrails, R14 calibration |
-| [`test-matrix.md`](test-matrix.md) | Verification matrix: AST boundary test, port contracts, A–R + 10 variants, chaos tests, multi-seed checks |
-| [`docs/adr/`](docs/adr/) | 5 Architectural Decision Records (`0001`–`0005`) per `problem.md` §19 |
+| [`agent-guardrails-spec.md`](agent-guardrails-spec.md) | Bounded analysis, provider cascade, deterministic guardrails, and R14 calibration |
+| [`test-matrix.md`](test-matrix.md) | Current test-file map and scenario expectations |
+| [`adr/`](adr/) | Architectural Decision Records (`0001`–`0006`) |
 
 ---
 
 ## 1. Critical Architectural Decisions Resolved Up Front
 
-1. **Dedicated Team Repository:** Keep `/Users/bikashtalukder/pset_final` untouched as the upstream challenge kit. Initialize our clean team repo (e.g., `/Users/bikashtalukder/Downloads/cha-bagan-ops-ai`), copy `fixtures/`, `tools/`, `tests/`, `stack/`, `examples/`, and `starter/config/`, and build with meaningful incremental commits.
+1. **Dedicated Team Repository:** Keep the upstream challenge kit separate from the application repository. The fixture, test, stack, and starter files used by this project are stored in the repository itself; this is a record of the original planning decision.
 2. **Dual Readings (Section 17 Errata + Part I):** Support configurable evaluation mode (`corrected` default for Part II vs `part1_raw`) and configurable 5-minute window lookback (`clean_prior_history` -> `11.8x` vs `steady_state_projection` -> `142x`), displaying the assumption transparently. Surface **Canary Health** and **Shed Rate** alongside the user-visible SLI.
 3. **Strict Hexagonal Seams + AST Gate:** `domain_core` imports **zero** frameworks, DB drivers, HTTP clients, LLM SDKs, telemetry clients, Git libs, or Kubernetes libs. Enforced from Hour 1 by an AST import boundary test that fails pytest/CI on violation.
-4. **PostgreSQL for R17 HA + Separate Worker:** Running 2 FastAPI instances (`:8001`, `:8002`) behind `stack/lb/nginx.conf` (`:8080`) plus 1 independent worker requires concurrent multi-process transaction guarantees. PostgreSQL handles `SELECT ... FOR UPDATE SKIP LOCKED` outbox polling and atomic idempotency cleanly; an in-memory/SQLite `AuditStore` adapter runs fast unit/contract tests.
+4. **PostgreSQL for R17 HA + Separate Worker:** Running two FastAPI instances (`:8001`, `:8002`) behind nginx (`:8080`) plus a worker requires concurrent multi-process transaction guarantees. PostgreSQL handles outbox polling and idempotency; an in-memory `AuditStore` is used by isolated tests.
 5. **Multi-Tier Resilient LLM Cascade + External Guardrails:**
    - **Cascade Order:** `Ollama (local llama3.2:3b, $0)` → `OpenRouter (free/configured model)` → `Grok / xAI API` → `Deterministic Rules`.
    - Each remote/local LLM tier runs behind a **Circuit Breaker + Timeout + Bulkhead**, and `Reasoning` supports config-only live swapping (`cascade | ollama | openrouter | grok | rules | fault`).
@@ -43,12 +47,12 @@
 
 | # | Feature | User / Admin Value | Judge Impact | Owner | Verification Criteria |
 |---|---|---|---|---|---|
-| **P0-1** | **Config-Driven Dual-Path SLO & Exclusion Engine (`R1`, `R8`)** | Computes `gateway-edge` SLI from both raw requests and metric counters with visible exclusions (`canary-route`, `mesh-local-rate-limit`, `retried-attempt`), counterfactuals, canary health, shed rate, 4-tier ANDed burn ladder, 72h counter resets, scrape gaps, latency SLI (`p99`), merchant `M-1007` SLI, `/v1/payments/payout` low-traffic guard, Occurrences vs Timeslices, and OpenSLO/Prometheus export. | Proves Decision 1 across A–E, N, `latency-queueing`; changing `99.9% -> 99%` recomputes live without re-ingest. | `domain_core/slo` + `MetricsQuery` + UI `SLOMonitor` | `tests/check_cases.py` exact parity + unit tests for 72h resets, gap alert, `M-1007`, payout guard, latency-before-503, live recompute. |
-| **P0-2** | **OTel Collector Pipeline & Multi-Signal Correlator (`R7`, `R9`)** | Integrates `stack/` (OTel Collector, Prometheus, Loki, Tempo, Grafana); normalizes `http.status_code -> http.response.status_code` at ACL; joins via `trace_id`/`x-request-id`/exemplars/labels; handles orphan `CLIENT` spans; detects broken `traceparent`, split tail sampler, dropped exemplars, and 90s Collector outage in labelled degraded mode without double-counting. | Proves real observability plumbing with clickable PromQL/LogQL/TraceQL queries and explicit evidence-gap reporting. | `domain_core/correlate` + Live OTel Adapters + UI `EvidenceDrawer` | `replay_otlp.py --split` and `collector_outage.sh 90` exercises show degraded mode, zero duplicate counts, and working deep queries. |
-| **P0-3** | **Mechanism Attribution, Variant Solver & Blast Radius (`R2`, `R3`, `R10`)** | Classifies `5xx`/`429` by `(response_flags, reporter)` across sidecar & waypoint; ingests 4 change sources (`git`, `gitops`, `k8s_audit`, `feature_flag`); ranks candidates by mechanism (not recency); disambiguates `fx-rates-service` vs `fx-rates-cache`; separates retry amplification (`3x`/`1.08x`); dedupes alert storms (`O`); abstains honestly (`P`, `stats-missing`). | Proves Decision 2 across A–E, I–P, and all 10 variants for any `--seed` without hardcoded IDs. | `domain_core/attribution` + `ChangeEvent` + UI `IncidentDetail` | Contract & acceptance tests pass on Scenarios A–Q + 10 variants with randomized `--seed` regeneration. |
-| **P0-4** | **Bounded Agent Loop (`Ollama -> OpenRouter -> Grok -> Rules`) & 5 Code Guardrails (`R15`, `R16`)** | Explicit `Observe -> Plan -> Act -> Reflect` loop over typed allowlisted tools; step-by-step persisted trajectory; `L0–L3` autonomy controls; instant `L0` Kill Switch; 5 deterministic external guardrails blocking Scenario Q prompt injections & Scenario R `llm-faults.json` failures + loop budgets. | Demonstrates substantive non-chatbot AI with graceful multi-provider cascade, live config-only swap, and provable safety boundaries. | `domain_core/agent`, `guardrails` + `adapters/reasoning` + UI `TrajectoryPanel` | Tests replay `scenario-Q.json` and `llm-faults.json`, verify circuit-breaker cascade fallback (`Ollama -> OpenRouter -> Grok -> Rules`), and pass live swap test. |
-| **P0-5** | **Safety Chain, GitOps PR Saga, Verification Split & Strict §12 API (`R4`, `R5`, `R6`, `R11`, `R12`)** | 8-guard Chain of Responsibility; compensable Git PR Saga (field-level YAML patch preserving `CHG-2207` on `gitops-revert-conflict`, recognizing `gitops-sync-window` deny window & `gitops-flux-slow` 10m drift); §9 State Machine separating `cause_removed` vs `symptom_resolved` (`M`); §12 validation order returning 4 distinct `409` codes and `200 action_replayed`. | Proves Decision 3 ("refuses when human or controller owns outcome"), safe idempotency, zero infinite loops (`H`, `M`), and human-only verified closure. | `domain_core/safety`, `lifecycle`, `saga` + `Remediation` + UI `SafetyDrawer` | Guard unit tests + Saga compensation test + API validation order tests (`400/422 -> 404 -> 200 replay -> 403/409`) + F/G/H/M + 3 GitOps variants. |
-| **P0-6** | **HA API x2 + Worker + Outbox + Meta-OTel + R14 Calibration (`R13`, `R14`, `R17`)** | 2 FastAPI instances (`:8001`, `:8002`) behind nginx (`:8080`) with dependency-aware `/health` & `/ready`; separate worker polling PostgreSQL outbox; platform emits its own OTel telemetry + dead-man's switch + 3 14B alerts; Admin Telemetry & Security Feed; R14 calibration metrics, PIR export, and operator correction reuse. | Live chaos wow: kill `api-2` / worker / Collector / LLM mid-incident with zero lost/reapplied actions; prior human edit measurably alters future decision. | `api/`, `worker/`, `persistence`, `calibration` + UI `AdminConsole` | Chaos test suite + 3 14B alert firing/clearing checks + R14 correction-reuse test. |
+| **P0-1** | **Config-Driven Dual-Path SLO & Exclusion Engine (`R1`, `R8`)** | Computes `gateway-edge` SLI from both raw requests and metric counters with visible exclusions (`canary-route`, `mesh-local-rate-limit`, `retried-attempt`), counterfactuals, canary health, shed rate, 4-tier ANDed burn ladder, 72h counter resets, scrape gaps, latency SLI (`p99`), merchant `M-1007` SLI, `/v1/payments/payout` low-traffic guard, Occurrences vs Timeslices, and OpenSLO/Prometheus export. | Proves Decision 1 across A–E, N, `latency-queueing`; changing `99.9% -> 99%` recomputes live without re-ingest. | `src/domain_core/slo.py` + telemetry ports + UI | Current tests: `tests/unit/test_slo_engine.py`, `tests/unit/test_observe_correlate_all_scenarios.py`. |
+| **P0-2** | **OTel Collector Pipeline & Multi-Signal Correlator (`R7`, `R9`)** | Integrates the optional OTel/Prometheus/Loki/Tempo stack; normalizes and joins metrics, logs, traces and changes; surfaces evidence gaps. | Supports fixture and selected live telemetry paths. | `src/domain_core/observe_correlate.py`, `src/domain_core/correlate.py`, and `src/adapters/telemetry/` | Current tests: `tests/unit/test_correlate.py`, `tests/api/test_observe_correlate_api.py`, and `tests/contracts/test_telemetry_adapters.py`. |
+| **P0-3** | **Mechanism Attribution, Variant Solver & Blast Radius (`R2`, `R3`, `R10`)** | Classifies failure signals, considers the available four-source change stream, ranks evidence-backed candidates, and abstains when evidence is insufficient. | Intended to preserve mechanism over recency and expose decoys/evidence gaps. | `src/domain_core/attribution.py` and `web/src/components/ReasoningAndAttributionPanel.tsx` | Current coverage is in `tests/unit/test_attribution.py`, `tests/unit/test_observe_correlate_all_scenarios.py`, and API tests. |
+| **P0-4** | **Bounded Incident Analysis, Provider Cascade & Guardrails (`R15`, `R16`)** | Produces a structured six-phase analysis trace; deterministic guardrails and safety controls remain outside the model; provider cascade is configurable. | A proposal is not an approval or execution. | `src/domain_core/agent_pipeline.py`, `src/domain_core/guardrails.py`, `src/adapters/reasoning/providers.py` | Current coverage is in `tests/unit/test_agent_pipeline.py`, `tests/unit/test_safety_and_guardrails.py`, and `tests/contracts/test_reasoning_cascade.py`. |
+| **P0-5** | **Safety Chain, Remediation, Verification & Action Idempotency** | Applies the configured safety chain, separates cause removal from symptom recovery, and checks action idempotency before action authorization/state checks. | Safe action behavior is exercised through the API and UI. | `src/domain_core/safety.py`, `src/domain_core/saga.py`, `src/domain_core/lifecycle.py`, `src/api/main.py` | Current coverage is in `tests/unit/test_safety_and_guardrails.py`, `tests/unit/test_lifecycle_and_saga.py`, and `tests/api/test_lifecycle_validation_and_rbac.py`. |
+| **P0-6** | **HA API, Worker, Audit, R14 Learning & ML Advisory** | Two API replicas and worker share PostgreSQL; R14 stores explicit feedback/corrections; experimental ML uses synthetic artifacts and remains advisory-only. | Shared state and learning behavior have targeted tests; production readiness is not implied. | `src/api/`, `src/worker/`, `src/adapters/persistence/`, `src/adapters/ml/`, `src/domain_core/calibration.py`, `src/domain_core/learning.py` | Current coverage includes `tests/api/test_admin_calibration_and_pir.py`, `tests/api/test_demo_ingest_api.py`, `tests/api/test_ml_api.py`, `tests/unit/test_learning.py`, and `tests/unit/test_ml_adapters.py`. |
 
 ### P1 — High-ROI Polish (If Time Permits After P0 Passes All Tests)
 
@@ -60,14 +64,14 @@
 ### Explicitly Cut / Out-of-Scope
 - Voice STT/TTS (`faster-whisper` / `Kokoro-82M`) — dropped per user instruction.
 - Real Kubernetes/Istio/Argo CD cluster installation — simulated cluster + local Git repo PR + `stack/` meets all requirements (§3, §14).
-- Production mTLS/PKI, multi-region deployment, custom ML model training, or freeform chat assistant over DB.
+- Production mTLS/PKI, multi-region deployment, production-validated ML, or freeform chat assistant over DB. Synthetic-trained experimental models were added separately; see [`ml-experiments.md`](ml-experiments.md).
 
 ---
 
 ## 3. System Architecture & Stack Selection
 
-- **Backend & Core:** Python `3.14` (`uv`), **FastAPI** (2 stateless instances `:8001`, `:8002` behind `stack/lb/nginx.conf` `:8080`), separate `worker` process, **Pydantic v2** at API/adapter seams only (`domain_core` uses stdlib `dataclasses`, `typing.Protocol`, `enum`, `datetime`, `decimal/math` — **zero third-party imports in `domain_core`**!).
-- **Database:** **PostgreSQL 16** (Docker) via `psycopg` / SQLAlchemy Core in `adapters/persistence` (plus in-memory/SQLite `AuditStore` adapter for ultra-fast unit tests).
+- **Backend & Core (as built):** Python `>=3.12,<3.15` (`uv`), **FastAPI** API replicas on `:8001`/`:8002`, nginx on `:8080`, and a separate worker. Pydantic is used at the API boundary; `src/domain_core/` and `src/ports/` are checked by the architecture test.
+- **Database:** **PostgreSQL 16** (Docker) via `psycopg` in `src/adapters/persistence`; isolated tests use the in-memory `AuditStore` adapter (not SQLite or SQLAlchemy).
 - **Observability Stack (`stack/`):** `otel/opentelemetry-collector-contrib:0.111.0`, `prom/prometheus:v2.54.1`, `grafana/loki:3.2.0`, `grafana/tempo:2.6.0`, `grafana/grafana:11.2.2`, `nginx:1.27.2-alpine`.
 - **AI / Reasoning Adapters:**
   1. `OllamaAdapter` (`http://host.docker.internal:11434/api/chat`, `llama3.2:3b`, `temperature=0.0`, 12s timeout)
@@ -76,7 +80,7 @@
   4. `CascadeReasoningAdapter` (Circuit-breaker chain: `Ollama -> OpenRouter -> Grok -> DeterministicRulesAdapter`)
   5. `DeterministicRulesAdapter` (zero-dependency mechanism engine)
   6. `FaultReasoningAdapter` (replays `fixtures/agentic/llm-faults.json` for Scenario R)
-- **Frontend:** **React 19 + Vite + TypeScript + Tailwind CSS + shadcn/Radix UI primitives + `@phosphor-icons/react` + Recharts**, running natively on macOS (`npm run dev` on `:5173`, proxying `/api` to nginx `:8080`).
+- **Frontend (as built):** **Next.js 16 App Router + React 19 + TypeScript + Tailwind CSS**, with the application pages under `web/src/app/`. Docker Compose publishes the web app on `:3000` by default; the Next.js server rewrites API calls to nginx (`:8080`) in the container deployment.
 
 ---
 
@@ -138,6 +142,6 @@
 | **H6–H10** | **Vertical Slice 2: `Attribute` + `Safety Chain` + `GitOps Saga` (`R2–R5`, `R10–R12`)** | `(response_flags, reporter)` classifier, 4-source change stream, blast radius, §9 State Machine, 8-guard Safety Chain, field-level Git PR Saga + compensations, `cause_removed` vs `symptom_resolved`, §12 validation order. **Gate:** Acceptance & contract tests green across A–P + all 10 variants + replay idempotency. |
 | **H10–H14** | **Vertical Slice 3: `Bounded Agent` + `Ollama/OpenRouter/Grok Cascade` + `5 Guardrails` + `R14`** | `Observe->Plan->Act->Reflect` loop, allowlisted tools, `Ollama -> OpenRouter -> Grok -> Rules` cascade + `fault` adapter, 5 external code guardrails, Kill Switch, trajectories, R14 calibration & correction reuse. **Gate:** Scenarios Q & R (`llm-faults.json`) + live config-only adapter swap green. |
 | **H14–H17** | **Vertical Slice 4: `HA x2` + `Worker` + `Outbox` + `Meta-OTel` (`R13`, `R17`)** | Postgres Event/Outbox/Idempotency store, separate `worker`, `api-1` (`:8001`) + `api-2` (`:8002`) behind nginx (`:8080`), 6 JWT personas, self-OTel spans/metrics, 3 14B alerts, dead-man's switch. **Gate:** Kill `api-2`, worker, Collector, Ollama mid-incident -> zero lost/reapplied actions, alerts fire & clear. |
-| **H17–H21** | **Frontend React + Vite + TypeScript Console** | Full operator & admin console with all 11 UI states, `UTC+6` formatting, PromQL/LogQL/TraceQL evidence links, trajectory replay, and `What-If` SLO controls. **Gate:** `tsc && vite build` clean + Browser E2E pass on A, B, F, G, M, Q, R + 403/409 RBAC checks. |
+| **H17–H21** | **Frontend Next.js + React + TypeScript Console** | Operator, Observer, Fault Lab, and Admin workspaces with `UTC+6` formatting, evidence views, agent trace, and `What-If` SLO controls. **Gate:** `npm run lint && npm run build` plus rendered workflow checks. |
 | **H21–H23** | **Full Verification, Chaos Suite, Multi-Seed & P1 Polish** | Multi-seed `make_fixtures.py --seed 99` run, full pytest/vitest/E2E suite, optional 14C failover + PIR export polish, 14D evidence ledger in `README.md`. |
 | **H23–H24** | **Code Freeze & 3-Minute Demo Rehearsal** | Clean git status, tag freeze commit hash, verify 1-command startup, rehearse 3-minute live demo + Q&A, submit Team Submission Form (`SUBMISSION.md`). |

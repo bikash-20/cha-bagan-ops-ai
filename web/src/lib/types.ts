@@ -156,6 +156,8 @@ export interface AttributionCandidate {
   supporting_signals: string[];
   contradicting_signals: string[];
   actor_details: string;
+  learning_adjustment?: number;
+  learning_correction_ids?: string[];
 }
 
 export interface ReasoningAttempt {
@@ -182,6 +184,20 @@ export interface ReasoningTrace {
   cascade_attempts: ReasoningAttempt[];
   structured_proposal: Record<string, unknown> | null;
   guardrail_checks: GuardrailCheck[];
+  agent_pipeline?: {
+    run_status: "ready_for_review" | "needs_review" | "blocked";
+    recommendation: string;
+    confidence: string;
+    phases: Array<{
+      key: string;
+      label: string;
+      status: string;
+      summary: string;
+      evidence_ids: string[];
+      duration_ms: number;
+    }>;
+    notes: string[];
+  };
   fault_replays?: Array<{
     id: string;
     fault: string;
@@ -215,6 +231,24 @@ export interface IncidentRecord {
   attributed_cause: AttributedCause | null;
   ruled_out: string[];
   ranked_candidates?: AttributionCandidate[];
+  root_cause_ml_advisory?: {
+    status: string;
+    advisory_only: boolean;
+    training_data_origin?: string;
+    model?: string;
+    model_version?: string;
+    ranked_candidates: Array<{
+      candidate_id?: string;
+      source?: string;
+      object_label?: string;
+      field_path?: string;
+      rule_score?: number;
+      original_rank: number;
+      model_rank: number;
+      model_probability: number;
+      supporting_signals: string[];
+    }>;
+  };
   sources_searched: string[];
   missing_evidence: string[];
   blast_radius: {
