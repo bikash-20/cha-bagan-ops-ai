@@ -16,7 +16,7 @@ const FAULT_TYPES = [
 ];
 
 export default function FaultInjectionConsolePage() {
-  const { services, incidents, datasets, refreshAll, setBanner } = useOps();
+  const { services, incidents, refreshAll, setBanner } = useOps();
   const [serviceId, setServiceId] = useState("payments-api");
   const [merchantId, setMerchantId] = useState("M-1007");
   const [faultType, setFaultType] = useState("tx_failure");
@@ -26,7 +26,6 @@ export default function FaultInjectionConsolePage() {
   const [injecting, setInjecting] = useState(false);
   const [lastCreatedIncident, setLastCreatedIncident] = useState<IncidentRecord | null>(null);
 
-  const simulatedDatasets = datasets.filter((d) => d.source_kind === "fault_injection");
   const simulatedIncidents = incidents.filter((i) => i.transactions !== null);
 
   const totals: TransactionCounts = simulatedIncidents.reduce(
@@ -84,16 +83,14 @@ export default function FaultInjectionConsolePage() {
           <ShieldAlert className="h-5 w-5 text-amber-800 dark:text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold text-amber-950 dark:text-amber-100">
-                Fault Injection &amp; Chaos Simulation Console
+              <h1 className="text-amber-950 dark:text-amber-100">
+                Simulate a service failure
               </h1>
               <ProvenanceBadge origin="SIMULATED" />
             </div>
             <p className="text-xs text-amber-900 dark:text-amber-200/90 mt-0.5">
-              Synthetic failures injected here carry strict <strong className="font-mono">[SIMULATED]</strong>{" "}
-              provenance, isolated from live <strong className="font-mono">[MEASURED]</strong> OTLP/Prometheus
-              production telemetry while sharing real-time incident state with{" "}
-              <span className="font-mono">/ops</span>.
+              Test errors, delays, and upstream failures with clearly marked simulated data. Live service measurements
+              are not changed.
             </p>
           </div>
         </div>
@@ -114,7 +111,7 @@ export default function FaultInjectionConsolePage() {
         >
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
             <Flame className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            Configure Synthetic Failure Scenario
+            Choose a failure scenario
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -234,7 +231,7 @@ export default function FaultInjectionConsolePage() {
             ) : (
               <Zap className="h-4 w-4" aria-hidden="true" />
             )}
-            Inject Controlled Fault &amp; Evaluate Incident
+            Create simulated incident
           </button>
 
           {lastCreatedIncident && (
@@ -263,7 +260,7 @@ export default function FaultInjectionConsolePage() {
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Real-Time Simulated Transaction Counts
+                Simulated transaction impact
               </h2>
               <ProvenanceBadge origin="SIMULATED" size="xs" />
             </div>
@@ -299,7 +296,7 @@ export default function FaultInjectionConsolePage() {
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Simulated Fault Incidents ({simulatedIncidents.length} incidents · {simulatedDatasets.length} datasets)
+                Recent simulated incidents ({simulatedIncidents.length})
               </h2>
             </div>
 

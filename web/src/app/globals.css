@@ -3,14 +3,21 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  color-scheme: light;
+  --background: #f0fdfa;
+  --foreground: #134e4a;
+  --surface: #ffffff;
+  --border: #cbd5e1;
+  --accent: #0d9488;
+  --motion-fast: 160ms;
 }
 
 .dark {
+  color-scheme: dark;
   --background: #090d16;
   --foreground: #f1f5f9;
-  color-scheme: dark;
+  --surface: #111827;
+  --border: #334155;
 }
 
 @theme inline {
@@ -21,19 +28,103 @@
 }
 
 body {
+  min-width: 320px;
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
 button:not(:disabled),
 select:not(:disabled),
 a[href] {
   cursor: pointer;
+}
+
+main {
+  width: 100%;
+}
+
+main h1 {
+  font-size: clamp(1.8rem, 3vw, 2.5rem) !important;
+  line-height: 1.12 !important;
+  letter-spacing: -0.035em;
+}
+
+main h2 {
+  font-size: clamp(1.125rem, 1.5vw, 1.3rem) !important;
+  line-height: 1.3 !important;
+  letter-spacing: -0.02em;
+}
+
+main h3 {
+  font-size: 1rem !important;
+  line-height: 1.4 !important;
+}
+
+main .text-xs {
+  font-size: 0.875rem !important;
+  line-height: 1.4rem !important;
+}
+
+main [class~="text-[11px]"] {
+  font-size: 0.8125rem !important;
+  line-height: 1.25rem !important;
+}
+
+main [class~="text-[10px]"],
+main [class~="text-[9px]"] {
+  font-size: 0.75rem !important;
+  line-height: 1.15rem !important;
+}
+
+main input:not([type="checkbox"]):not([type="radio"]),
+main select,
+main textarea {
+  min-height: 44px;
+  font-size: 0.9375rem;
+}
+
+main button {
+  min-height: 40px;
+  font-size: 0.9375rem;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease,
+    transform var(--motion-fast) ease;
+}
+
+main button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+main a,
+header a,
+header button {
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+
+:focus-visible {
+  outline: 3px solid #14b8a6;
+  outline-offset: 3px;
 }
 
 @media (prefers-reduced-motion: reduce) {

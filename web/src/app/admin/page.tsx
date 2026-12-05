@@ -235,12 +235,9 @@ export default function AdminTelemetryPage() {
     <div className="mx-auto max-w-7xl px-4 py-5 space-y-5">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            Admin Self-Observability (R13), §14B Alerts &amp; R14 Calibration
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Meta-OTel metrics across HA API nodes, PostgreSQL SKIP LOCKED outbox worker, 4 operational alerts, R14
-            calibration, and guardrail interceptions.
+          <h1 className="font-bold text-slate-950 dark:text-white">System health &amp; safety</h1>
+          <p className="mt-2 text-base text-slate-600 dark:text-slate-400">
+            Review platform alerts, service performance, decision quality, and security events.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -280,7 +277,7 @@ export default function AdminTelemetryPage() {
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
           <AlertCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          §14B Platform Operational Alerts (Firing &amp; Clearing)
+          Platform alerts
         </div>
         {loading ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -329,7 +326,7 @@ export default function AdminTelemetryPage() {
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
           <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          R14 Agent Calibration Metrics &amp; Operator Learning Loop
+          Decision quality &amp; operator feedback
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
@@ -421,7 +418,7 @@ export default function AdminTelemetryPage() {
             <BrainCircuit className="mt-0.5 h-4 w-4 text-sky-700 dark:text-sky-300" aria-hidden="true" />
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Experimental ML Signals · Root-Cause Ranking &amp; Failure Prediction
+                Experimental incident predictions
               </h2>
               <p className="mt-1 max-w-4xl text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 These models were trained and evaluated only on generated synthetic data. Holdout metrics below are
@@ -566,7 +563,7 @@ export default function AdminTelemetryPage() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
               <Server className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              Node ({telemetry?.instance_id ?? "..."}) &amp; Worker Outbox
+              API node &amp; background workers
             </div>
             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
               pending={telemetry?.outbox_queue.pending_count ?? 0} · done={telemetry?.outbox_queue.done_count ?? 0} ·
@@ -616,7 +613,7 @@ export default function AdminTelemetryPage() {
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
             <ShieldAlert className="h-4 w-4 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-            Security &amp; Guardrail Interception Feed ({telemetry?.security_feed.length ?? 0})
+            Security events ({telemetry?.security_feed.length ?? 0})
           </div>
           <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {(telemetry?.security_feed ?? []).map((ev) => (

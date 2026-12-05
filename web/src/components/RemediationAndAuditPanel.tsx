@@ -324,7 +324,7 @@ export function RemediationAndAuditPanel({
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              8-Guard Safety Chain, Human Approval &amp; GitOps PR Saga
+              Repair plan &amp; approval
             </h2>
           </div>
 
@@ -583,12 +583,43 @@ export function RemediationAndAuditPanel({
             </div>
           )}
           {lastSaga && (
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] space-y-1 text-slate-200">
-              <div className="flex items-center gap-1.5 font-bold text-emerald-400">
-                <GitPullRequest className="h-3.5 w-3.5" aria-hidden="true" />
-                Saga Outcome · replayed={String(lastReplayFlag)} · dry_run={String(Boolean(lastSaga.dry_run))}
+            <div
+              role="status"
+              className={`space-y-3 rounded-xl border p-4 ${
+                lastSaga.succeeded === false
+                  ? "border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <GitPullRequest className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                <div>
+                  <div className="text-base font-bold">
+                    {lastSaga.dry_run
+                      ? "Preview complete"
+                      : lastReplayFlag
+                        ? "Duplicate request safely ignored"
+                        : lastSaga.succeeded === false
+                          ? "Repair action did not complete"
+                          : "Repair action completed"}
+                  </div>
+                  <p className="mt-1 text-sm leading-6">
+                    {lastSaga.dry_run
+                      ? "No changes were made. Review the proposed action before running it."
+                      : lastReplayFlag
+                        ? "This request matched an earlier action, so it was not run twice."
+                        : lastSaga.succeeded === false
+                          ? "The system stopped before confirming a successful repair. Check the technical details."
+                          : `The action response was received. Current incident status: ${incident.status.replaceAll("_", " ").toLowerCase()}.`}
+                  </p>
+                </div>
               </div>
-              <pre className="overflow-x-auto text-[10px] text-slate-300">{JSON.stringify(lastSaga, null, 2)}</pre>
+              <details className="rounded-lg border border-current/20 bg-white/70 px-4 py-3 text-sm dark:bg-slate-950/40">
+                <summary className="cursor-pointer font-semibold">View technical response details</summary>
+                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-current/20 pt-3 font-mono text-sm leading-6">
+                  {JSON.stringify(lastSaga, null, 2)}
+                </pre>
+              </details>
             </div>
           )}
         </div>
@@ -671,7 +702,7 @@ export function RemediationAndAuditPanel({
         <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
           {events.map((ev) => (
             <div key={ev.event_id} className="py-2 flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 wrap-anywhere">
                 <span className="font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-400">
                   {ev.event_type}
                 </span>

@@ -192,15 +192,20 @@ export function OpsProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [reauthOpen, setReauthOpen] = useState(false);
   const [forbiddenNotice, setForbiddenNotice] = useState<ForbiddenNotice | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    if (typeof window === "undefined") return "dark";
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+
+  useEffect(() => {
     try {
       const saved = localStorage.getItem(THEME_KEY);
-      return saved === "light" || saved === "dark" ? saved : "dark";
+      if (saved === "dark" || saved === "light") {
+        const timer = window.setTimeout(() => setTheme(saved), 0);
+        return () => window.clearTimeout(timer);
+      }
     } catch {
-      return "dark";
+      // Theme persistence is optional; the default light theme remains available.
     }
-  });
+    return undefined;
+  }, []);
   const [commandOpen, setCommandOpen] = useState(false);
 
   const dismissToast = useCallback((id: string) => {

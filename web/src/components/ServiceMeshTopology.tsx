@@ -61,11 +61,11 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
         <div className="flex items-center gap-2">
           <Network className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            Live Service-Mesh Topology &amp; Causal Blast Radius
+            How services connect
           </h2>
           {incident?.blast_radius?.mesh_mode && (
             <span className="rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-300">
-              mesh={incident.blast_radius.mesh_mode}
+              Network: {incident.blast_radius.mesh_mode}
             </span>
           )}
           {(incident?.blast_radius?.alert_storm_services_count ?? 0) > 1 && (
@@ -78,19 +78,19 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
         <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-slate-600 dark:text-slate-400">
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-full bg-rose-500" aria-hidden="true" />
-            Attributed Root Cause
+            Likely cause
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-full bg-amber-500" aria-hidden="true" />
-            Caller Blast Radius
+            Affected service
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden="true" />
-            Healthy Edge
+            Healthy service
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-full bg-slate-400" aria-hidden="true" />
-            Off-Edge (Isolated)
+            Background service
           </span>
         </div>
       </div>
@@ -127,8 +127,8 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
             strokeDasharray="4 4"
             opacity="0.55"
           />
-          <text x="678" y="117" fontSize="9" fontFamily="monospace" fill="#94a3b8">
-            OFF-EDGE (0% SLO CHARGE)
+          <text x="678" y="117" fontSize="10.5" fontFamily="monospace" fill="#94a3b8">
+            BACKGROUND SERVICES
           </text>
 
           {/* Edges */}
@@ -165,7 +165,7 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
                 {isFailingHop && topFlags.length > 0 && edge.from === "payments-api" && (
                   <g transform={`translate(${(from.x + to.x) / 2 - 26}, ${(from.y + to.y) / 2 - 11})`}>
                     <rect width="54" height="16" rx="4" fill="#881337" stroke="#fb7185" strokeWidth="0.8" />
-                    <text x="27" y="11" textAnchor="middle" fontSize="9" fontFamily="monospace" fill="#ffe4e6">
+                    <text x="27" y="11" textAnchor="middle" fontSize="10" fontFamily="monospace" fill="#ffe4e6">
                       {topFlags[0]}
                     </text>
                   </g>
@@ -232,11 +232,11 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
                   stroke={stroke}
                   strokeWidth={isSelected ? 2.5 : 1.5}
                 />
-                <text x="60" y="19" textAnchor="middle" fontSize="10.5" fontWeight="bold" fontFamily="monospace" fill="#f8fafc">
+                <text x="60" y="19" textAnchor="middle" fontSize="12" fontWeight="bold" fontFamily="monospace" fill="#f8fafc">
                   {node.label}
                 </text>
-                <text x="60" y="33" textAnchor="middle" fontSize="8.5" fontFamily="monospace" fill="#cbd5e1">
-                  {isRoot ? "ROOT CAUSE" : isAffected ? "SYMPTOM / CALLER" : node.team}
+                <text x="60" y="34" textAnchor="middle" fontSize="10" fontFamily="monospace" fill="#cbd5e1">
+                  {isRoot ? "LIKELY CAUSE" : isAffected ? "AFFECTED" : node.team}
                 </text>
               </g>
             );
@@ -250,7 +250,7 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
             <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{selectedNode.id}</span>
             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">({selectedNode.team})</span>
             {rootNodeId === selectedNode.id && claim ? (
-              <span className="rounded bg-rose-500/15 border border-rose-500/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+              <span className="min-w-0 max-w-full break-all rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
                 Fault: {claim.object_kind}/{claim.object_name} · {claim.field_path} ({claim.previous_value ?? "?"} →{" "}
                 {claim.current_value ?? "?"})
               </span>
@@ -259,7 +259,7 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
                 Caller observing downstream errors — healthy pods, do NOT restart caller
               </span>
             ) : !selectedNode.edgePath ? (
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="min-w-0 max-w-full break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
                 Off-edge background workload — isolated from gateway-edge 30d error budget (R1.5)
               </span>
             ) : (
@@ -269,7 +269,7 @@ export function ServiceMeshTopology({ incident }: { incident?: IncidentRecord | 
             )}
           </div>
           {incident?.blast_radius?.affected_routes && incident.blast_radius.affected_routes.length > 0 && (
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="min-w-0 max-w-full break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
               Routes: {incident.blast_radius.affected_routes.join(", ")}
             </span>
           )}

@@ -115,7 +115,7 @@ export function SliMetricsPanel({
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            SLO Burn Ladder &amp; User-Visible vs Internal Telemetry
+            Customer impact &amp; service objectives
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">

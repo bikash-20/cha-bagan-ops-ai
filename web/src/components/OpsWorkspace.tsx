@@ -174,11 +174,9 @@ export function OpsWorkspace() {
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Incident Operations &amp; Bounded Remediation Workbench
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Evaluate baseline/advanced scenarios (A–R), Part II mesh variants, or live [SIMULATED] fault-injected incidents.
+            <h1 className="font-bold text-slate-950 dark:text-white">Incident workspace</h1>
+            <p className="mt-2 text-base text-slate-600 dark:text-slate-300">
+              Investigate incidents, review evidence, and coordinate a safe recovery.
             </p>
           </div>
 
@@ -186,7 +184,7 @@ export function OpsWorkspace() {
             <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5">
               <Database className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               <select
-                aria-label="Scenario Selector"
+                aria-label="Choose a scenario"
                 value={scenario}
                 onChange={(e) => {
                   setVariant("");
@@ -203,29 +201,29 @@ export function OpsWorkspace() {
             </div>
 
             <select
-              aria-label="Variant Selector"
+              aria-label="Choose an optional scenario variation"
               value={variant}
               onChange={(e) => setVariant(e.target.value)}
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-slate-200"
             >
-              <option value="">-- Optional Part II Variant --</option>
+              <option value="">Optional test variation</option>
               {VARIANTS.map((v) => (
                 <option key={v} value={v}>
-                  {v}
+                  {v.replaceAll("-", " ")}
                 </option>
               ))}
             </select>
 
             <select
-              aria-label="Reading Mode"
+              aria-label="Choose evidence version"
               value={readingMode}
               disabled={!isPart1Scenario}
               title={isPart1Scenario ? "Choose Section 17 corrected vs Part I raw" : "Applies to Part I Scenarios A–H"}
               onChange={(e) => setReadingMode(e.target.value)}
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-slate-200 disabled:opacity-50"
             >
-              <option value="corrected">corrected</option>
-              <option value="raw">raw (Part I)</option>
+              <option value="corrected">Verified evidence</option>
+              <option value="raw">Original evidence</option>
             </select>
 
             <button
@@ -239,7 +237,7 @@ export function OpsWorkspace() {
               ) : (
                 <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              Load &amp; Evaluate
+              Evaluate scenario
             </button>
 
             <button
@@ -258,7 +256,7 @@ export function OpsWorkspace() {
         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 mr-1">
             <Sparkles className="h-3 w-3" aria-hidden="true" />
-            Quick Judge Demos:
+            Quick scenarios:
           </span>
           {DEMO_PRESETS.map((p) => {
             const busy = presetBusyId === p.id;
@@ -272,8 +270,7 @@ export function OpsWorkspace() {
                 className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 font-mono text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-500/60 hover:text-emerald-700 dark:hover:text-emerald-300 disabled:opacity-50 transition-colors"
               >
                 {busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">[{p.badge}]</span>
-                <span>{p.title.split(" · ")[1] ?? p.title}</span>
+                <span>{p.title}</span>
               </button>
             );
           })}
@@ -430,7 +427,7 @@ export function OpsWorkspace() {
             <>
               {/* Active Incident Header Strip */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-base font-bold text-slate-900 dark:text-slate-100">
                       {activeIncident.id}
@@ -469,7 +466,7 @@ export function OpsWorkspace() {
                 aria-label="Plain-language incident summary"
                 className="grid grid-cols-1 gap-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/25 p-4 md:grid-cols-3"
               >
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
                     What is happening
                   </div>
@@ -479,11 +476,11 @@ export function OpsWorkspace() {
                       : `${activeIncident.service_id} has an anomaly, but the customer-facing service level is not currently confirmed as breached.`}
                   </p>
                 </div>
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
                     What we think is responsible
                   </div>
-                  <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                  <p className="wrap-anywhere text-xs leading-relaxed text-slate-700 dark:text-slate-200">
                     {activeIncident.attributed_cause
                       ? `${activeIncident.attributed_cause.object_kind} ${activeIncident.attributed_cause.object_name} changed ${activeIncident.attributed_cause.field_path}.`
                       : "The system does not have enough corroborated evidence to name a cause safely."}

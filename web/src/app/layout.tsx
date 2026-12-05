@@ -16,9 +16,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CHA-BAGAN OPS AI · Kolapata Pay Service Mesh",
-  description:
-    "Agentic AI Incident Commander with Evidence Attribution, 5 Guardrails, and GitOps Saga Remediation",
+  title: "Kolapata Ops | Incident workspace",
+  description: "Understand service incidents, review evidence, and coordinate safe recovery.",
 };
 
 export default function RootLayout({
@@ -27,8 +26,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`dark ${geistSans.variable} ${geistMono.variable} h-full antialiased`} suppressHydrationWarning>
-      <body className="min-h-full flex flex-col bg-slate-50 dark:bg-[#090d16] text-slate-900 dark:text-slate-100 transition-colors">
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
+      <body className="min-h-full flex flex-col bg-[var(--background)] text-slate-900 dark:text-slate-100 transition-colors">
         <OpsProvider>
           <TopNav />
           <CommandPalette />

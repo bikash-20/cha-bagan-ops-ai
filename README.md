@@ -23,10 +23,11 @@ Modern financial service meshes (Istio/Envoy synced by ArgoCD/Flux) fail in ways
 2. **Failing Caller $\neq$ Broken Component (`R2`, `R3`, `R9`, `R10`):** Joins metrics, Envoy access logs, and distributed traces (using orphan `CLIENT` spans as positive proof of caller-sidecar pool rejection) against a 4-source change stream (`git`, `gitops`, `k8s_audit`, `feature_flag`), ranking candidates by **causal mechanism rather than recency** — or abstaining honestly (`NEEDS_REVIEW` / `UNATTRIBUTED`) when evidence is missing or rewritten.
 3. **Prompts Are Never Guardrails; Automation Never Fights Humans or Controllers (`R4–R6`, `R11–R17`):** Provider output is treated as untrusted input and checked by deterministic guardrails. Proposed actions still pass role, approval, kill-switch, and safety-chain checks; Git-based remediation is an explicit adapter choice.
 
-Experimental Random Forest/XGBoost predictions are visibly separate from the
-evidence-backed decision: the root-cause model only ranks supported candidates, and
-the failure predictor uses operator-entered metrics. Both are trained on synthetic
-data, advisory-only, and never initiate remediation. See
+Experimental ML predictions are visibly separate from the evidence-backed decision:
+the currently selected root-cause candidate ranker is XGBoost (benchmarked against
+Random Forest), and the 15-minute failure predictor also uses XGBoost with
+operator-entered metrics. Both are trained on synthetic data, advisory-only, and
+never initiate remediation. See
 [`docs/ml-experiments.md`](docs/ml-experiments.md).
 
 ---
@@ -70,7 +71,7 @@ flowchart TB
         Cascade["Bounded Reasoning Cascade<br/>1. Ollama (llama3.2:3b) -> 2. OpenRouter<br/>-> 3. xAI Grok -> 4. Deterministic Rules<br/>+ Scenario R Fault Replay Harness"]
         RemPort["Remediation Adapters<br/>GitPullRequestAdapter (Local Git Branch/Diff)<br/>SimulatedClusterAdapter"]
         Store["Audit & State Store<br/>PostgresAuditStore (Pooled) / InMemoryStore"]
-        ML["MLModelService<br/>Root-Cause Rank Advisory<br/>15m Failure Prediction"]
+        ML["MLModelService<br/>Root-Cause Candidate Ranking · XGBoost (selected)<br/>15m Failure Prediction · XGBoost"]
     end
 
     subgraph Infra["Stateful Backing Services & Async Worker"]
@@ -97,6 +98,25 @@ flowchart TB
     ACL <-->|"PromQL / LogQL / TraceQL"| OTel
     API1 & API2 -.->|"/metrics + OTLP"| OTel
 ```
+
+### Experimental ML inference
+
+- **Root-cause candidate ranking:** `MLModelService` currently loads XGBoost
+  (`root-cause-xgb-v1`); training benchmarks it against Random Forest and selects
+  the model using grouped holdout Top-1 accuracy and Top-3 recall. The ranker receives
+  only candidates already produced by the evidence-backed attribution pipeline. It
+  can reorder those candidates, but cannot create evidence or change attribution.
+- **15-minute failure prediction:** an XGBoost classifier (`failure-xgb-15m-v1`)
+  estimates the probability of a configured SLI/resource threshold breach in the next
+  15 minutes. Its operator-supplied inputs include p99 latency, error rate, CPU and
+  memory utilization, their five-minute changes, traffic growth, and retry rate. It
+  is not automatically fed by Prometheus and cannot initiate remediation.
+- **Training and trust boundary:** both models use synthetic training and grouped
+  synthetic holdouts; the model card marks them as not production-validated. Their
+  scores are advisory only. Reproduce training with
+  `uv run python -m adapters.ml.training --root .`. Optional Redis shares expiring
+  predictions between API replicas (300 seconds for root-cause rankings, 60 seconds
+  for failure predictions); it is not a source of truth.
 
 ### Bounded Incident Lifecycle & §12 Validation Order
 

@@ -10,7 +10,6 @@ import {
   Database,
   Loader2,
   LockKeyhole,
-  Radio,
   ShieldCheck,
   UserRound,
 } from "lucide-react";
@@ -236,17 +235,12 @@ export default function EndToEndDemoPage() {
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div className="max-w-3xl space-y-2">
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
-              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-              End-to-end backend demonstration
-            </div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Submit signals. Follow the backend decision.
+              See how a service incident is evaluated
             </h1>
             <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
-              Enter a service-health sample as the Operator. The backend builds request observations, evaluates its
-              SLO, checks available evidence, and records the result. The Observer can inspect the same run history
-              without submitting or changing anything.
+              Enter a service-health sample as an operator, then review the severity, evidence, and likely cause.
+              Observers can inspect the same run history without submitting changes.
             </p>
           </div>
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
@@ -269,7 +263,7 @@ export default function EndToEndDemoPage() {
           >
             {signingIn === "sre-oncall" ? <Loader2 className="mt-0.5 h-5 w-5 animate-spin" /> : <UserRound className="mt-0.5 h-5 w-5 text-emerald-600" />}
             <span>
-              <span className="block text-sm font-bold">Operator · SRE_ONCALL</span>
+              <span className="block text-sm font-bold">Operator</span>
               <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">
                 Submit synthetic telemetry and trigger backend evaluation.
               </span>
@@ -287,7 +281,7 @@ export default function EndToEndDemoPage() {
           >
             {signingIn === "eng-manager" ? <Loader2 className="mt-0.5 h-5 w-5 animate-spin" /> : <LockKeyhole className="mt-0.5 h-5 w-5 text-sky-600" />}
             <span>
-              <span className="block text-sm font-bold">Observer / Judge · ENGINEERING_MANAGER</span>
+              <span className="block text-sm font-bold">Read-only observer</span>
               <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">
                 Read run history and decisions; backend rejects submissions from this role.
               </span>
@@ -439,8 +433,8 @@ export default function EndToEndDemoPage() {
             <section aria-live="polite" className="rounded-2xl border border-emerald-300 bg-white p-5 shadow-sm dark:border-emerald-900 dark:bg-slate-900">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4" /> Backend evaluation received
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                    <CheckCircle2 className="h-4 w-4" /> Incident result
                   </div>
                   <h2 className="mt-2 text-lg font-bold">Run {result.incident.id} · {serviceName(result.incident.service_id)}</h2>
                   <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{result.incident.severity_reason}</p>
@@ -450,10 +444,10 @@ export default function EndToEndDemoPage() {
                 </span>
               </div>
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-xs text-slate-500">Provenance</div><div className="mt-1 font-mono text-sm font-bold">[{result.incident.origin_badge}]</div></div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-xs text-slate-500">Request failures</div><div className="mt-1 font-mono text-sm font-bold">{result.sli_requests?.raw_errors ?? "—"} / {result.sli_requests?.raw_total ?? "—"}</div></div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-xs text-slate-500">Computed p99 · simulated</div><div className="mt-1 font-mono text-sm font-bold">{result.sli_requests?.p99_latency_ms.toFixed(0) ?? "—"} ms</div></div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-xs text-slate-500">Evidence items</div><div className="mt-1 font-mono text-sm font-bold">{result.correlation.evidence_items.length}</div></div>
+                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-sm text-slate-600 dark:text-slate-400">Data source</div><div className="mt-1 font-mono text-base font-bold">[{result.incident.origin_badge}]</div></div>
+                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-sm text-slate-600 dark:text-slate-400">Failed requests</div><div className="mt-1 font-mono text-base font-bold">{result.sli_requests?.raw_errors ?? "—"} / {result.sli_requests?.raw_total ?? "—"}</div></div>
+                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-sm text-slate-600 dark:text-slate-400">Slowest 1% of requests</div><div className="mt-1 font-mono text-base font-bold">{result.sli_requests?.p99_latency_ms.toFixed(0) ?? "—"} ms</div></div>
+                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50"><div className="text-sm text-slate-600 dark:text-slate-400">Evidence items reviewed</div><div className="mt-1 font-mono text-base font-bold">{result.correlation.evidence_items.length}</div></div>
               </div>
               <p className="mt-4 text-sm">
                 <strong>Attribution:</strong>{" "}
@@ -461,12 +455,17 @@ export default function EndToEndDemoPage() {
                   ? result.incident.attributed_cause.narrative
                   : "No cause was attributed from this evidence. The system keeps the result unassigned rather than inventing a cause."}
               </p>
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
-                <span className="font-mono text-slate-600 dark:text-slate-300">Request ID: {result.request_id}</span>
-                <span className="font-mono text-slate-500">Dataset: {result.dataset_id}</span>
-                <Link href={`/ops?incident=${result.incident.id}`} className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline dark:text-emerald-300">
-                  Open incident workbench <ArrowRight className="h-3.5 w-3.5" />
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <Link href={`/ops?incident=${result.incident.id}`} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600">
+                  Review this incident <ArrowRight className="h-4 w-4" />
                 </Link>
+                <details className="text-sm text-slate-600 dark:text-slate-400">
+                  <summary className="cursor-pointer">Technical reference</summary>
+                  <div className="mt-2 space-y-1 font-mono text-sm">
+                    <div>Request: {result.request_id}</div>
+                    <div>Dataset: {result.dataset_id}</div>
+                  </div>
+                </details>
               </div>
             </section>
           )}
@@ -474,9 +473,9 @@ export default function EndToEndDemoPage() {
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold">3. Shared backend run history</h2>
+                <h2 className="text-lg font-bold">Recent demo runs</h2>
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                  Runs are fetched from the API and linked to incident audit events using the request ID.
+                  Review earlier submissions and their incident decisions.
                 </p>
               </div>
               <button type="button" disabled={!demoToken || busy} onClick={() => demoToken && void loadRuns(demoToken).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Could not load demo run history."))} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:border-emerald-500 disabled:opacity-50 dark:border-slate-700">

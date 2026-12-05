@@ -149,7 +149,7 @@ export function ReasoningAndAttributionPanel({
         <div className="flex items-center gap-2">
           <FileSearch className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            Mechanism Attribution &amp; 5-Guardrail Reasoning Cascade
+            Likely cause &amp; supporting evidence
           </h2>
         </div>
         <div className="flex items-center gap-2">
@@ -184,14 +184,16 @@ export function ReasoningAndAttributionPanel({
       {claim ? (
         <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/30 p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-mono font-bold text-emerald-950 dark:text-emerald-200">
+            <div className="min-w-0 wrap-anywhere font-mono font-bold text-emerald-950 dark:text-emerald-200">
               {claim.object_kind}/{claim.object_name} → {claim.field_path}
             </div>
             <span className="rounded bg-white dark:bg-slate-900 px-2 py-0.5 font-mono text-[11px] border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-300">
               event {claim.change_event_id} · {claim.previous_value ?? "?"} → {claim.current_value ?? "?"}
             </span>
           </div>
-          <p className="text-xs leading-relaxed text-slate-800 dark:text-slate-200">{claim.narrative}</p>
+          <p className="wrap-anywhere text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+            {claim.narrative}
+          </p>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
@@ -212,7 +214,7 @@ export function ReasoningAndAttributionPanel({
               <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Ruled-Out Decoys &amp; Sibling Candidates
               </div>
-              <ul className="space-y-0.5 text-[11px] text-slate-600 dark:text-slate-400 list-disc pl-4">
+              <ul className="wrap-anywhere space-y-0.5 text-[11px] text-slate-600 dark:text-slate-400 list-disc pl-4">
                 {claim.ruled_out.slice(0, 4).map((r, idx) => (
                   <li key={idx}>{r}</li>
                 ))}
@@ -255,7 +257,7 @@ export function ReasoningAndAttributionPanel({
               {candidates.map((cand, idx) => (
                 <div key={`${cand.change_id}-${idx}`} className="pt-2 first:pt-0 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                    <div>
+                    <div className="wrap-anywhere">
                       <span className="font-bold text-slate-900 dark:text-slate-100">
                         #{idx + 1} [{cand.source}] {cand.change_id}
                       </span>{" "}
@@ -648,9 +650,14 @@ export function ReasoningAndAttributionPanel({
             )}
 
             {trace.structured_proposal && (
-              <pre className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-200">
-                {JSON.stringify(trace.structured_proposal, null, 2)}
-              </pre>
+              <details className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
+                <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  View technical analysis data
+                </summary>
+                <pre className="overflow-x-auto border-t border-slate-200 bg-slate-950 p-4 font-mono text-sm leading-6 text-emerald-200 dark:border-slate-800">
+                  {JSON.stringify(trace.structured_proposal, null, 2)}
+                </pre>
+              </details>
             )}
           </div>
         )}
